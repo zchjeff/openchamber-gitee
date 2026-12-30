@@ -1,0 +1,112 @@
+{
+  "name": "gitee-scm",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenChamber source-control extension for Gitee (码云)",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.1"
+    },
+    "contributes": {
+      "panel": {
+        "id": "gitee-scm",
+        "name": "Gitee",
+        "icon": "gitee-logo"
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "permissions": {
+          "exec": ["git"]
+        },
+        "provides": ["source-control"]
+      },
+      "sourceControl": {
+        "wire": 1,
+        "label": "Gitee",
+        "terminology": {
+          "changeRequest": "pullRequest",
+          "ci": "checks"
+        },
+        "referencePrefix": {
+          "changeRequest": "#",
+          "issue": "#"
+        },
+        "repositoryPath": "owner/name",
+        "instances": {
+          "defaultInstances": ["https://gitee.com"],
+          "custom": true,
+          "allowLoopbackHttp": true,
+          "allowPort": true,
+          "placeholder": "https://gitee.com"
+        },
+        "capabilities": {
+          "projects": true,
+          "changeRequests": true,
+          "comments": true,
+          "commentEdit": true,
+          "state": true,
+          "labels": true,
+          "reviewers": true,
+          "merge": {
+            "methods": ["merge", "squash", "rebase"]
+          },
+          "changeRequestPatch": true,
+          "liveSummaries": true
+        },
+        "token": {
+          "header": "authorization",
+          "scheme": "bearer",
+          "scopes": ["projects", "pull_requests", "issues", "notes", "user_info"],
+          "createPath": "/profile/personal_access_tokens/new"
+        },
+        "transport": {
+          "httpsUsername": {
+            "kind": "login"
+          },
+          "appendDotGitToHttpsClone": true
+        },
+        "limits": {
+          "commentMaxLength": 65535,
+          "reviewerId": "login",
+          "labelsMax": 20,
+          "reviewersMax": 15
+        },
+        "trackedItems": {
+          "batchLimit": 20
+        },
+        "presentation": {
+          "abbreviation": "PR",
+          "promptNoun": "pull request",
+          "sharedNumberSpace": false,
+          "iconPath": "M9.5 3C5.36 3 2 5.46 2 8.5c0 1.72 1.08 3.25 2.78 4.26-.3.86-.83 1.6-1.44 2.15-.19.17-.06.48.2.44 1.09-.17 2.05-.6 2.83-1.11.9.25 1.99.41 3.13.41 4.14 0 7.5-2.46 7.5-5.5S13.64 3 9.5 3zm-3.75 7a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5zm3.75 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5zm3.75 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5z",
+          "urls": {
+            "changeRequest": ["/{owner}/{repo}/pulls/{number}"],
+            "issue": []
+          },
+          "features": {
+            "changeRequestEdit": true
+          },
+          "changeRequestTemplates": [
+            ".gitee/PULL_REQUEST_TEMPLATE.md",
+            ".gitee/pull_request_template.md",
+            ".github/PULL_REQUEST_TEMPLATE.md"
+          ]
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "bun build service/main.ts --target=node --format=esm --outfile=service/main.js",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test test/",
+    "package": "bun run scripts/package.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "bun-types": "^1.4",
+    "typescript": "^5"
+  }
+}

@@ -1,0 +1,118 @@
+{
+  "name": "gitee-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenChamber tracker extension for Gitee Issues (repos and enterprise projects)",
+  "scripts": {
+    "build": "bun ../../openchamber/packages/sdk/scripts/bundle-guest.ts --node service/main.ts service/main.js && bun ../../openchamber/packages/sdk/scripts/bundle-guest.ts panel/main.ts panel/main.js",
+    "test": "bun test",
+    "package": "bun scripts/package.ts",
+    "build:service": "bun ../../openchamber/packages/sdk/scripts/bundle-guest.ts --node service/main.ts service/main.js",
+    "build:panel": "bun ../../openchamber/packages/sdk/scripts/bundle-guest.ts panel/main.ts panel/main.js"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.2"
+    },
+    "contributes": {
+      "capabilities": [
+        "prompt",
+        "sessions"
+      ],
+      "panel": {
+        "id": "gitee-tracker",
+        "name": "Gitee Tracker",
+        "icon": "gitee-fill",
+        "entry": "panel/index.html"
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "provides": [
+          "tracker"
+        ]
+      },
+      "tracker": {
+        "wire": 1,
+        "label": "Gitee Issues",
+        "instances": {
+          "kind": "user",
+          "label": "Server address",
+          "placeholder": "https://gitee.com"
+        },
+        "auth": {
+          "token": {
+            "header": "authorization",
+            "scheme": "token",
+            "createPath": "/profile/personal_access_tokens"
+          }
+        },
+        "identifier": "short-code",
+        "urls": {
+          "item": [
+            "/{segments+}/issues/{id}"
+          ]
+        },
+        "capabilities": {
+          "stateUpdate": true,
+          "children": true,
+          "labels": true,
+          "priority": true,
+          "fields": true,
+          "projectMapping": true,
+          "filters": {
+            "people": true,
+            "priority": true
+          },
+          "sessionComments": true
+        },
+        "stateFilters": [
+          "open",
+          "all",
+          "todo",
+          "in-progress",
+          "done",
+          "canceled"
+        ]
+      },
+      "integration": {
+        "name": "Gitee",
+        "description": "Connect Gitee and store the token, server address, repositories and enterprises used by the Gitee issue boards and Workflow panel.",
+        "token": {
+          "apiOrigin": "https://gitee.com",
+          "account": {
+            "path": "/api/v5/user",
+            "name": "login"
+          },
+          "scheme": "raw"
+        },
+        "settings": [
+          {
+            "id": "token",
+            "label": "Workflow panel Gitee access token",
+            "secret": true
+          },
+          {
+            "id": "instance",
+            "label": "Gitee server address (optional, default https://gitee.com)"
+          },
+          {
+            "id": "repos",
+            "label": "Repositories (owner/repo, comma or newline separated)"
+          },
+          {
+            "id": "enterprises",
+            "label": "Enterprises (comma or newline separated)"
+          }
+        ]
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "bun-types": "^1.4",
+    "typescript": "^5"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "openchamber-gitee",
+  "version": "1.0.0",
+  "private": true,
+  "description": "OpenChamber Gitee integration v1: gitee-tracker + gitee-scm extensions, Workflow panel, workflow instructions",
+  "scripts": {
+    "build": "bash scripts/build-all.sh build",
+    "test": "bash scripts/build-all.sh test",
+    "package": "bash scripts/build-all.sh package",
+    "verify": "bash scripts/build-all.sh all"
+  }
+}
