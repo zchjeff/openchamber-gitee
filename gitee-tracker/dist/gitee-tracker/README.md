@@ -38,23 +38,38 @@ and the Gitee token is attached only by the host.
 
 ### Workflow panel
 
-The Workflow panel is opened from the extension's rail icon. It has a dark
-theme (gold primary, blue/green/coral accents; it follows host theme tokens
-when embedded) and three tabs:
+The Workflow panel is opened from the extension's rail icon. It follows the
+host theme tokens (`--oc-*`, with dark fallbacks) so light and dark host themes
+stay readable, and has three tabs:
 
-- **A 需求 — 评估 → 拆分 → 排期**：步骤条（①需求评估 ②任务拆分 ③排期 ④就绪，开工）、
-  「评估结论」卡（影响范围 / 可复用 / 风险 / 依赖）、「任务拆分」卡（任务编号、标题、人日，
-  「以评论贴回 Gitee」把评估、拆分与排期文本作为评论写回原需求；「自动建子任务（需最小令牌 ·
-  规划中）」为禁用的规划占位）、「排期建议」卡（每任务甘特条、日期轴、总人日）。
-- **B 任务 — 分析 playbook**：步骤条（①读取 ②逐项分析 ③产出 playbook ④New Worktree 开工）、
-  七段可折叠内容（架构 / API 设计 / 前后端划分 / 实现要点 / 集成 / 测试 / 部署自动化），以及
+- **A 需求：评估→拆分→排期**：步骤条（①需求评估 ②任务拆分 ③排期 ④就绪，开工）；
+  「评估结论 · <编号>」卡（副标题「对照仓库现有代码」，键值行：影响范围 / 可复用 / 风险 / 依赖）
+  与「任务拆分」卡（右侧标注「回写：评论贴回 Gitee」，任务编号、标题、人日）在宽屏并排、
+  窄屏堆叠；「以评论贴回 Gitee」把评估、拆分与排期文本作为评论写回原需求；「自动建子任务（需最小令牌 ·
+  规划中）」为禁用的规划占位；下方全宽「排期建议」卡显示真实日期（月-日）四刻度甘特轴、
+  每任务「编号 任务名」条（宽度按人日）与页脚「共 N 项任务 · 总人日 X 人日」。
+- **B 任务：分析 playbook**：步骤条（①读取 ②逐项分析 ③产出 playbook ④New Worktree 开工）、
+  卡片标题「<编号> · <标题>」与副标题「分析产物 · 固定七段结构」，七段可折叠内容
+  （架构 / API 设计 / 前后端划分 / 实现要点 / 集成 / 测试 / 部署自动化，首段默认展开），以及
   「按 playbook 开工（New Worktree）」——通过宿主 `startSession` 在新 worktree 中开工。
-- **C 缺陷 — 处置流**：步骤条（①定位 ②可复现判定 ③确认 / 复现步骤 ④修复或移交测试）、
-  「可复现卡」（定位 / 根因 / 改动范围，「开会话修复」先弹出确认框展示分支名建议与修复提示词，
-  确认后在新 worktree 开会话修复）、「不可复现卡」（前置条件 / 步骤 / 预期 / 实际 / 观察点的
-  复现步骤示例，「发送给测试（贴回缺陷）」把内容作为评论写回缺陷）。
+- **C 缺陷：处置流**：步骤条（①定位 ②可复现判定 ③确认 / 复现步骤 ④修复或移交测试）、
+  宽屏两列卡片：「<编号> · 可复现」卡（定位 / 根因 / 改动范围，确认提示框「确认后才会开修复会话 ·
+  分支 <branch>」+「开会话修复」先弹出确认框展示分支名建议与修复提示词，确认后在新 worktree
+  开会话修复；「稍后」延后处理）与「<编号> · 不可复现」卡（「复现步骤示例」：前置条件 /
+  步骤 1..n / 预期 / 实际 / 观察点，「发送给测试（贴回缺陷）」把内容作为评论写回缺陷）。
 
-The panel reads issue lists through `GET /workflow/items?type=requirement|task|bug`,
+The 「当前事项」 bar lists active (待办 / 进行中) items by default, with
+进行中 first and then 待办; a checkbox 「显示已完成/已关闭 (N)」 (unchecked by
+default) switches the request to `scope=all` so 已完成 / 已拒绝 items are also
+shown after the active ones, while option text carries the state mark
+（进行中 / 待办 / 已完成 / 已拒绝）. The bar and toggle stay rendered while a
+page is loading and when active results are empty but `hiddenCount > 0`, so a
+list containing only completed/closed items can be revealed with the toggle. The selection is kept when the same issue
+is still in the list after toggling or refreshing, otherwise it falls back to
+the first item. Example mode includes a closed requirement and a completed task
+so the hidden count and toggle can be exercised without a token.
+
+The panel reads issue lists through `GET /workflow/items?type=requirement|task|bug&scope=active|all`,
 writes comments through `POST /workflow/comment`, and manages its own
 configuration through `GET /workflow/setup` and `POST /workflow/setup/{verify,save,clear}`
 on its own service (via host `serviceRequest`).
@@ -146,11 +161,19 @@ entries and caps the list at 20.
 All routes require the host's `Authorization: Bearer <service token>` and
 return JSON. Setup responses and error messages never include the token.
 
-- `GET /workflow/items?type=requirement|task|bug` — verifies the effective
-  token (wizard first, Settings fallback) with `GET /api/v5/user`, scans the
-  effective containers up to 2 pages × 50 issues each, filters by issue type,
-  and answers `{ok: true, configured, type, items, partial, message}`. Without
-  a token it answers `{ok: true, configured: false, items: [], message, hint}`
+- `GET /workflow/items?type=requirement|task|bug&scope=active|all` — verifies
+  the effective token (wizard first, Settings fallback) with
+  `GET /api/v5/user`, scans the effective containers up to 2 pages × 50 issues
+  each, filters by issue type, and answers
+  `{ok: true, configured, type, scope, items, hiddenCount, partial, message}`.
+  `scope` defaults to `active`: only `todo` / `in-progress` items are returned
+  (ordered in-progress first, then todo), while `hiddenCount` reports matching
+  done/canceled issues for the panel toggle. `scope=all` returns every matching
+  item ordered in-progress, todo, done, canceled (Gitee order preserved within
+  a state). Unclosed streams (`open` + `progressing`) are always fetched before
+  `closed` / `rejected`, so `WORKFLOW_ITEMS_MAX` cannot be consumed by
+  completed/closed issues before active ones. Without a token it answers
+  `{ok: true, configured: false, items: [], hiddenCount: 0, message, hint}`
   guiding the user to the panel 「配置」 wizard (or the Settings fallback).
 - `POST /workflow/comment` with `{containerId, number, body}` or
   `{identifier, body}` — resolves the issue through the tracker adapter and

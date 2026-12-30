@@ -560,9 +560,17 @@ test('comments.create answers null for an unknown issue', async () => {
 // ---------------------------------------------------------------------------
 // Workflow panel routes (/workflow/items, /workflow/comment)
 
-test('GET /workflow/items returns requirement issues with container metadata', async () => {
+test('GET /workflow/items defaults to active requirements and exposes them with scope=all', async () => {
   await withWorkflowSettings(async () => {
-    const { status, json } = await serviceJson('GET', '/workflow/items?type=requirement');
+    const active = await serviceJson('GET', '/workflow/items?type=requirement');
+    expect(active.status).toBe(200);
+    expect(active.json.ok).toBe(true);
+    expect(active.json.configured).toBe(true);
+    expect(active.json.type).toBe('requirement');
+    expect(active.json.items).toEqual([]);
+    expect(active.json.hiddenCount).toBe(1);
+
+    const { status, json } = await serviceJson('GET', '/workflow/items?type=requirement&scope=all');
     expect(status).toBe(200);
     expect(json.ok).toBe(true);
     expect(json.configured).toBe(true);
@@ -582,6 +590,75 @@ test('GET /workflow/items returns requirement issues with container metadata', a
   });
 });
 
+test('GET /workflow/items scope=active filters done/canceled and orders in-progress before todo', async () => {
+  await withWorkflowSettings(async () => {
+    const tasks = await serviceJson('GET', '/workflow/items?type=task&scope=active');
+    expect(tasks.status).toBe(200);
+    expect(tasks.json.items.map((item: any) => item.id)).toEqual(['I2E', 'I1T', 'I4T', 'I5T', 'I1O']);
+    expect(tasks.json.items.every((item: any) => ['todo', 'in-progress'].includes(item.state.category))).toBe(true);
+    expect(tasks.json.hiddenCount).toBe(1);
+
+    const tasksAll = await serviceJson('GET', '/workflow/items?type=task&scope=all');
+    expect(tasksAll.status).toBe(200);
+    expect(tasksAll.json.items.map((item: any) => item.id)).toEqual(['I2E', 'I1T', 'I4T', 'I5T', 'I1O', 'I6T']);
+    expect(tasksAll.json.items.map((item: any) => item.state.category)).toEqual([
+      'in-progress', 'todo', 'todo', 'todo', 'todo', 'canceled',
+    ]);
+
+    const bugs = await serviceJson('GET', '/workflow/items?type=bug');
+    expect(bugs.json.items.map((item: any) => item.id)).toEqual(['I2T', 'I1E']);
+    const bugsAll = await serviceJson('GET', '/workflow/items?type=bug&scope=all');
+    expect(bugsAll.json.items.map((item: any) => item.id)).toEqual(['I2T', 'I1E']);
+  });
+});
+
+test('GET /workflow/items keeps active items inside the cap when many issues are closed', async () => {
+  const previous = storedSettings;
+  const tea = forge.state.repos.find((repo) => repo.path === 'tea')!;
+  const initialLength = tea.issues.length;
+  const mona = forge.state.account;
+  for (let index = 1; index <= 45; index += 1) {
+    tea.issues.push({
+      id: 9000 + index,
+      number: `C${String(index).padStart(3, '0')}`,
+      state: 'closed',
+      issue_state: '已完成',
+      issue_type: '任务',
+      title: `Archived export task ${index}`,
+      body: 'Closed fixture issue used to exercise the workflow items cap.',
+      user: mona,
+      assignee: null,
+      labels: [],
+      created_at: '2026-11-01T10:00:00+08:00',
+      updated_at: '2026-11-01T10:00:00+08:00',
+      plan_started_at: null,
+      deadline: null,
+      scheduled_time: null,
+      priority: 0,
+      parent_id: null,
+      depth: 1,
+      notes: [],
+    });
+  }
+  try {
+    storedSettings = { ...previous, token: giteeToken, instance: forge.origin, repos: 'octo/tea', enterprises: '' };
+    const active = await serviceJson('GET', '/workflow/items?type=task&scope=active');
+    expect(active.status).toBe(200);
+    expect(active.json.items.map((item: any) => item.id)).toEqual(['I2E', 'I1T', 'I4T', 'I5T']);
+    expect(active.json.hiddenCount).toBe(46);
+
+    const all = await serviceJson('GET', '/workflow/items?type=task&scope=all');
+    expect(all.status).toBe(200);
+    expect(all.json.items).toHaveLength(40);
+    expect(all.json.items.slice(0, 4).map((item: any) => item.id)).toEqual(['I2E', 'I1T', 'I4T', 'I5T']);
+    expect(all.json.items.every((item: any) => item.state.category === 'in-progress' || item.state.category === 'todo' || item.state.category === 'done')).toBe(true);
+    expect(all.json.partial).toBe(true);
+  } finally {
+    tea.issues.splice(initialLength);
+    storedSettings = previous;
+  }
+});
+
 test('GET /workflow/items splits bugs and tasks across repositories and enterprises', async () => {
   await withWorkflowSettings(async () => {
     const bugs = await serviceJson('GET', '/workflow/items?type=bug');
@@ -594,7 +671,9 @@ test('GET /workflow/items splits bugs and tasks across repositories and enterpri
     });
     const tasks = await serviceJson('GET', '/workflow/items?type=task');
     expect(tasks.status).toBe(200);
-    expect(tasks.json.items.map((item: any) => item.id)).toEqual(expect.arrayContaining(['I1T', 'I4T', 'I5T', 'I6T', 'I1O', 'I2E']));
+    expect(tasks.json.items.map((item: any) => item.id)).toEqual(expect.arrayContaining(['I1T', 'I4T', 'I5T', 'I1O', 'I2E']));
+    expect(tasks.json.items.map((item: any) => item.id)).not.toContain('I6T');
+    expect(tasks.json.hiddenCount).toBe(1);
   });
 });
 

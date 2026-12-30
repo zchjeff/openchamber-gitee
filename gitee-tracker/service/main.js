@@ -854,42 +854,101 @@ var workflowItemOf = (issue, instance, adapter) => {
     dueAt: issue.deadline ?? null
   };
 };
+var workflowStateRank = (item) => {
+  const category = item.state?.category;
+  if (category === "in-progress")
+    return 0;
+  if (category === "todo")
+    return 1;
+  if (category === "done")
+    return 2;
+  if (category === "canceled")
+    return 3;
+  return 4;
+};
+var workflowActiveStreams = ["open", "progressing"];
+var workflowClosedStreams = ["closed", "rejected"];
 var workflowItems = async (url) => {
   const type = url.searchParams.get("type") ?? "requirement";
   if (!isWorkflowType(type)) {
     return { status: 400, body: { ok: false, code: "BAD_TYPE", message: `Unknown workflow type ${type}.` } };
   }
+  const scopeParam = url.searchParams.get("scope");
+  if (scopeParam !== null && scopeParam !== "active" && scopeParam !== "all") {
+    return { status: 400, body: { ok: false, code: "BAD_SCOPE", message: `Unknown workflow scope ${scopeParam}.` } };
+  }
+  const scope = scopeParam === "all" ? "all" : "active";
   const ready = await workflowGitee();
   if (!ready.configured) {
-    return { status: 200, body: { ok: true, configured: false, type, items: [], message: ready.message, hint: ready.hint } };
+    return { status: 200, body: { ok: true, configured: false, type, scope, items: [], hiddenCount: 0, message: ready.message, hint: ready.hint } };
   }
   await giteeApi(ready.call, "GET", "/api/v5/user");
   const adapters = await loadAdapters({ instance: ready.call.instance, account: null, request: ready.call.request }, { repos: ready.repos, enterprises: ready.enterprises });
   const items = [];
   const seen = new Set;
   let partial = false;
-  for (const adapter of adapters) {
-    for (let page = 1;page <= WORKFLOW_PAGE_BUDGET && items.length < WORKFLOW_ITEMS_MAX; page += 1) {
-      const issues = await adapter.listIssues({ state: "all", page, perPage: GITEE_PER_PAGE });
-      for (const issue of issues) {
-        if (workflowTypeOf(issue) !== type)
-          continue;
-        const item = workflowItemOf(issue, ready.call.instance, adapter);
-        const key = `${item.containerId}:${item.number}`;
-        if (seen.has(key))
-          continue;
-        seen.add(key);
-        items.push(item);
-        if (items.length >= WORKFLOW_ITEMS_MAX) {
-          partial = true;
-          break;
+  const streams = scope === "all" ? [...workflowActiveStreams, ...workflowClosedStreams] : [...workflowActiveStreams];
+  for (const stream of streams) {
+    for (const adapter of adapters) {
+      for (let page = 1;page <= WORKFLOW_PAGE_BUDGET && items.length < WORKFLOW_ITEMS_MAX; page += 1) {
+        const issues = await adapter.listIssues({ state: stream, page, perPage: GITEE_PER_PAGE });
+        for (const issue of issues) {
+          if (workflowTypeOf(issue) !== type)
+            continue;
+          const item = workflowItemOf(issue, ready.call.instance, adapter);
+          const category = item.state?.category;
+          if (scope === "active" && category !== "todo" && category !== "in-progress")
+            continue;
+          const key = `${item.containerId}:${item.number}`;
+          if (seen.has(key))
+            continue;
+          seen.add(key);
+          items.push(item);
+          if (items.length >= WORKFLOW_ITEMS_MAX) {
+            partial = true;
+            break;
+          }
         }
+        if (items.length >= WORKFLOW_ITEMS_MAX)
+          break;
+        if (issues.length < GITEE_PER_PAGE)
+          break;
       }
-      if (issues.length < GITEE_PER_PAGE)
+      if (items.length >= WORKFLOW_ITEMS_MAX)
         break;
     }
     if (items.length >= WORKFLOW_ITEMS_MAX)
       break;
+  }
+  items.sort((left, right) => workflowStateRank(left) - workflowStateRank(right));
+  let hiddenCount = items.filter((item) => {
+    const category = item.state?.category;
+    return category === "done" || category === "canceled";
+  }).length;
+  if (scope === "active") {
+    const hiddenSeen = new Set;
+    for (const stream of workflowClosedStreams) {
+      for (const adapter of adapters) {
+        for (let page = 1;page <= WORKFLOW_PAGE_BUDGET; page += 1) {
+          const issues = await adapter.listIssues({ state: stream, page, perPage: GITEE_PER_PAGE });
+          for (const issue of issues) {
+            if (workflowTypeOf(issue) !== type)
+              continue;
+            const item = workflowItemOf(issue, ready.call.instance, adapter);
+            const category = item.state?.category;
+            if (category !== "done" && category !== "canceled")
+              continue;
+            const key = `${item.containerId}:${item.number}`;
+            if (seen.has(key) || hiddenSeen.has(key))
+              continue;
+            hiddenSeen.add(key);
+            hiddenCount += 1;
+          }
+          if (issues.length < GITEE_PER_PAGE)
+            break;
+        }
+      }
+    }
   }
   return {
     status: 200,
@@ -897,7 +956,9 @@ var workflowItems = async (url) => {
       ok: true,
       configured: true,
       type,
+      scope,
       items,
+      hiddenCount,
       partial,
       message: items.length === 0 ? `没有找到类型为「${type}」的 Gitee 事项。` : undefined
     }
