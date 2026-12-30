@@ -43,6 +43,25 @@ expect(!scmSrc.openchamber.contributes.panel.entry, 'scm has no panel entry (ser
 expect(scmSrc.openchamber.engines && scmSrc.openchamber.engines.openchamber === '>=2.8.1', 'scm engines.openchamber >=2.8.1 inside openchamber block');
 expect(trackerSrc.openchamber.engines && trackerSrc.openchamber.engines.openchamber === '>=2.8.2', 'tracker engines.openchamber >=2.8.2 inside openchamber block');
 
+// team-studio: the Bot Studio panel extension (pure panel: files + filesystem globs, no service).
+const teamSrc = json('team-studio/package.json');
+const teamDist = json('team-studio/dist/team-studio/package.json');
+expect(teamSrc.name === 'team-studio' && teamDist.name === 'team-studio', 'extension id: team-studio');
+expect(JSON.stringify(teamSrc.openchamber) === JSON.stringify(teamDist.openchamber), 'team-studio dist manifest matches source');
+const teamContributes = teamSrc.openchamber.contributes;
+expect(!teamContributes.service, 'team-studio has no service (pure panel)');
+expect(teamContributes.panel.id === 'team-studio' && teamContributes.panel.name === 'Bot Studio', 'team-studio panel id/name: team-studio / Bot Studio');
+expect(teamContributes.panel.entry === 'panel/index.html', 'team-studio panel entry: panel/index.html');
+expect(fs.existsSync(path.join(root, 'team-studio', teamContributes.panel.entry)), 'team-studio panel entry file exists');
+expect(fs.existsSync(path.join(root, 'team-studio/dist/team-studio', teamContributes.panel.entry)), 'team-studio panel entry file exists in dist');
+const teamCaps = teamContributes.capabilities || [];
+expect(teamCaps.includes('files'), 'team-studio declares files capability for project .ocgi/.opencode reads/writes');
+const teamGlobs = teamContributes.filesystem || [];
+expect(teamGlobs.includes('~/.config/opencode') && teamGlobs.includes('~/.config/opencode/**'), 'team-studio filesystem globs cover ~/.config/opencode resource catalog');
+for (const f of ['team-studio/panel/main.js', 'team-studio/dist/team-studio/panel/main.js', 'team-studio/dist/team-studio/README.md', 'team-studio/README.md']) {
+  expect(fs.existsSync(path.join(root, f)), 'team-studio deliverable exists: ' + f);
+}
+
 // Tracker identifiers are Gitee string codes; scm must not declare the issues facet.
 expect(trackerSrc.openchamber.contributes.tracker.identifier === 'short-code', 'tracker identifier: short-code');
 expect(!('issues' in scmSrc.openchamber.contributes.sourceControl.capabilities), 'scm capabilities omit issues (string issue numbers handled by tracker)');
@@ -64,7 +83,7 @@ for (const f of ['README.md', 'package.json', 'scripts/build-all.sh', 'scripts/c
   expect(fs.existsSync(path.join(root, f)), 'root deliverable exists: ' + f);
 }
 const rootReadme = read('README.md');
-for (const needle of ['gitee-tracker', 'gitee-scm', 'workflow/AGENTS.md', 'scripts/build-all.sh', 'Folder, ZIP, or URL', 'Day 0', 'parent_id']) {
+for (const needle of ['gitee-tracker', 'gitee-scm', 'team-studio', 'Bot Studio', 'workflow/AGENTS.md', 'scripts/build-all.sh', 'Folder, ZIP, or URL', 'Day 0', 'parent_id']) {
   expect(rootReadme.includes(needle), 'root README mentions: ' + needle);
 }
 console.log('Consistency check OK');

@@ -4,6 +4,7 @@
 
 - `gitee-tracker` 扩展：tracker 角色（Gitee Issues，仓库与企业工作项），以及 **Workflow 工作流面板**；
 - `gitee-scm` 扩展：source-control 角色（Gitee Pull Request）；
+- `team-studio` 扩展：**Bot Studio** 面板（.ocgi 主理人团队名册 / bot 编辑 / OpenCode 资源目录，纯 panel 扩展，无 service）；
 - 工作流指令层：`AGENTS.md` 规则模板 + 三条项目级命令模板（需求 / 任务 / 缺陷）；
 - 根目录统一构建/测试/打包脚本与一致性检查。
 
@@ -15,6 +16,7 @@
 | --- | --- | --- | --- |
 | `gitee-tracker` | `gitee-tracker/` | `provides: ["tracker"]`（标签 **Gitee Issues**） | 仓库 `owner/repo` 与企业 `enterprise` 两类容器；列表/详情/过滤（人、优先级、状态、搜索）；状态更新（`open` / `progressing` / `closed` / `rejected`）；父子关联；标签/优先级/字段；评论；会话评论；实时摘要。标识符为 Gitee 短码（`short-code`，如 `I8UJ1K`）。要求 OpenChamber `>=2.8.2`。 |
 | `gitee-scm` | `gitee-scm/` | `provides: ["source-control"]`（标签 **Gitee**） | PR 列表/详情/文件与 diff/补丁；分支状态与实时摘要；评论读取/发表/编辑/删除；标签；评审人（Gitee `testers`）；开关 PR；合并（`merge` / `squash` / `rebase`）；创建与更新 PR（同仓库/ fork）；项目识别与分支列表。**不支持** issues、reviews、CI、draft。要求 OpenChamber `>=2.8.1`。 |
+| `team-studio` | `team-studio/` | 纯 panel 扩展，无 service、无 tracker/source-control 角色（图标 `team-line`，标题 **Bot Studio**） | 三个页签：**A 团队**（读 `.ocgi/team.yaml` + `.ocgi/templates/` + `.opencode/agents/team/`，roster 校验「在岗/缺员」、缺员兜底行、模板上线/同步、flows 映射、fallback_policy、conventions）、**B 编辑**（bot 表单：标题/模式/描述/职责/技能/MCP/兜底/约束/系统提示词；派生 permissions 预览；保存写回模板 + 运行文件 + team.yaml，OpenCode 热加载）、**C 资源**（`~/.config/opencode` 与项目 `.opencode` 的模型、MCP、技能、agents，以及绑定了它们的团队角色）。要求 OpenChamber `>=2.8.2`。 |
 | Workflow 面板 | `gitee-tracker/panel/`（`panel.entry = panel/index.html`） | `gitee-tracker` 的扩展面板（标题「Gitee 工作流」，扩展栏 **Gitee Tracker** 图标） | 三个页签：**A 需求**（评估/拆分/排期；「以评论贴回 Gitee」）、**B 任务**（七段分析 playbook；「按 playbook 开工（New Worktree）」）、**C 缺陷**（可复现卡「开会话修复」先弹确认框；不可复现卡「发送给测试（贴回缺陷）」）。通过服务路由 `GET /workflow/items?type=requirement\|task\|bug`、`POST /workflow/comment` 读写 Gitee；未配置令牌或独立打开时显示示例数据。 |
 | 工作流指令层 | `workflow/` | 纯文档，无代码 | `workflow/AGENTS.md`（复制/合并到目标 Gitee 仓库根目录的规则模板）、`workflow/README.md`（接入与说明）、`workflow/commands/gitee-requirement.md` / `gitee-task.md` / `gitee-bug.md`（可选 `/` 命令模板）。 |
 
@@ -22,6 +24,7 @@
 
 - `gitee-tracker`：`openchamber.apiVersion = 1`，`engines.openchamber = ">=2.8.2"`；`contributes.service` 声明 `provides: ["tracker"]`；`contributes.tracker` 使用 token 认证（`header: authorization`、`scheme: token`、创建令牌路径 `/profile/personal_access_tokens`）；`contributes.panel` 有 `id: "gitee-tracker"`、`name: "Gitee Tracker"`、`icon: "gitee-fill"`、`entry: "panel/index.html"`；`contributes.capabilities = ["prompt", "sessions"]`（面板的 `startSession` 新建 worktree 需要）；`contributes.integration` 名为 **Gitee**，声明 `token`（Workflow 面板 secret）、`instance`、`repos`、`enterprises` 四个设置项。
 - `gitee-scm`：`openchamber.apiVersion = 1`，`engines.openchamber = ">=2.8.1"`；`contributes.service` 声明 `provides: ["source-control"]`，`permissions.exec = ["git"]`；`contributes.panel` 仅 `id: "gitee-scm"`、`name: "Gitee"`、`icon: "gitee-logo"`（无面板页）；`contributes.sourceControl` 能力含 `projects`、`changeRequests`、`comments`、`commentEdit`、`state`、`labels`、`reviewers`、`merge`（`merge`/`squash`/`rebase`）、`changeRequestPatch`、`liveSummaries`；PR URL 模板为 `/{owner}/{repo}/pulls/{number}`；token scheme 为 `bearer`，scopes 为 `projects`、`pull_requests`、`issues`、`notes`、`user_info`。
+- `team-studio`：`openchamber.apiVersion = 1`，`engines.openchamber = ">=2.8.2"`；**无 `contributes.service`**；`contributes.panel` 有 `id: "team-studio"`、`name: "Bot Studio"`、`icon: "team-line"`、`entry: "panel/index.html"`；`contributes.capabilities = ["files"]`（项目内 `.ocgi/` 与 `.opencode/agents/team/` 相对路径读写）；`contributes.filesystem = ["~/.config/opencode", "~/.config/opencode/**"]`（自动带 `filesystem` 能力，用于读全局 agents/skills/mcp.servers 资源目录）。
 
 ## 目录结构
 
@@ -46,13 +49,21 @@ openchamber-gitee/
 │   ├── scripts/package.ts        # 打包到 dist/gitee-tracker/
 │   ├── README.md                 # 扩展文档（安装、令牌、面板、未验证项）
 │   └── dist/gitee-tracker/       # 可安装产物：package.json、service/、panel/、README.md
-└── gitee-scm/                    # source-control 扩展（OpenChamber >= 2.8.1）
-    ├── package.json              # 扩展 manifest（openchamber 块）
-    ├── service/main.ts|main.js   # 宿主托管的 source-control 服务
-    ├── test/                     # fake Gitee v5 forge + 服务 + manifest/URL 模板测试
-    ├── scripts/package.ts        # 打包到 dist/gitee-scm/
-    ├── README.md                 # 扩展文档（能力、不支持项、未验证 Gitee API）
-    └── dist/gitee-scm/           # 可安装产物：package.json、service/、README.md
+├── gitee-scm/                    # source-control 扩展（OpenChamber >= 2.8.1）
+│   ├── package.json              # 扩展 manifest（openchamber 块）
+│   ├── service/main.ts|main.js   # 宿主托管的 source-control 服务
+│   ├── test/                     # fake Gitee v5 forge + 服务 + manifest/URL 模板测试
+│   ├── scripts/package.ts        # 打包到 dist/gitee-scm/
+│   ├── README.md                 # 扩展文档（能力、不支持项、未验证 Gitee API）
+│   └── dist/gitee-scm/           # 可安装产物：package.json、service/、README.md
+└── team-studio/                  # Bot Studio 面板扩展（OpenChamber >= 2.8.2，纯 panel）
+    ├── package.json              # 扩展 manifest（capabilities: files + filesystem globs）
+    ├── panel/team.ts|main.ts|main.js  # 纯逻辑（YAML/agent markdown/perms 往返）+ 面板 UI + 浏览器 IIFE 产物
+    ├── panel/index.html          # 面板页（宿主 --oc-* 主题变量）
+    ├── test/                     # roster/往返逻辑 + 面板文案 + 主题 + manifest 测试
+    ├── scripts/package.ts        # 打包到 dist/team-studio/
+    ├── README.md                 # 扩展文档（三页签、读写规则、约束映射、已知限制）
+    └── dist/team-studio/         # 可安装产物：package.json、panel/、README.md
 ```
 
 ## 快速开始
@@ -70,8 +81,9 @@ openchamber-gitee/
 # 全新 clone 时先安装各扩展 devDependencies（node_modules 被 .gitignore 忽略）
 (cd gitee-tracker && bun install)
 (cd gitee-scm && bun install)
+(cd team-studio && bun install)
 
-# 一键：必要时重建 SDK shim → 构建两扩展 → scm 类型检查 → 跑全部测试 → 打包 → 校验产物与文档一致性
+# 一键：必要时重建 SDK shim → 构建三扩展 → scm 类型检查 → 跑全部测试 → 打包 → 校验产物与文档一致性
 bash scripts/build-all.sh          # 等价于根目录 `bun run verify`
 
 # 分步模式
@@ -85,26 +97,29 @@ bash scripts/build-all.sh package  # 只打包并校验 dist 产物与一致性
 1. 若 `node_modules/@openchamber/sdk` 本地 shim 缺失（例如刚 `bun install` 完），运行 `scripts/setup-shims.sh` 重建（shim 把 `@openchamber/sdk` 指向 `../openchamber/packages/sdk/src/` 的零 zod 运行时模块）；
 2. `gitee-tracker`：`bun run build`（`service/main.ts → service/main.js`，`panel/main.ts → panel/main.js`）、`bun test test/`、`bun run package`；
 3. `gitee-scm`：`bun run build`（`service/main.ts → service/main.js`）、`bun run typecheck`（`tsc --noEmit`）、`bun test test/`、`bun run package`；
-4. 校验 `dist/` 必需文件齐全，且 `dist/*/service/main.js`、`dist/gitee-tracker/panel/main.js` 与源码构建字节一致；
-5. 运行 `scripts/check-consistency.sh`（扩展 id/角色/面板/能力/manifest 与 dist 一致性、工作流文件与根 README 关键内容检查）。
+4. `team-studio`：`bun run build`（`panel/main.ts → panel/main.js`）、`bun test test/`、`bun run package`（→ `dist/team-studio/`）；
+5. 校验 `dist/` 必需文件齐全，且 `dist/*/service/main.js`、`dist/gitee-tracker/panel/main.js`、`dist/team-studio/panel/main.js` 与源码构建字节一致；
+6. 运行 `scripts/check-consistency.sh`（扩展 id/角色/面板/能力/manifest 与 dist 一致性、team-studio 能力与 globs、工作流文件与根 README 关键内容检查）。
 
 也可进入各扩展目录单独执行（与扩展 README 一致）：
 
 ```bash
 cd gitee-tracker && bun run build && bun test && bun run package
 cd gitee-scm && bun run build && bun run typecheck && bun test test/ && bun run package
+cd team-studio && bun run build && bun test test/ && bun run package
 ```
 
 最近一次全量自测结果（`bash scripts/build-all.sh`）：`gitee-tracker` 51 pass / 0 fail / 280 expects（2 文件）；`gitee-scm` 38 pass / 0 fail / 126 expects（2 文件）；`tsc --noEmit` 无错误；两扩展打包与一致性检查通过。
 
 ### 安装扩展（Settings → Extensions，本地文件夹 + 批准权限）
 
-对 `gitee-tracker` 与 `gitee-scm` 重复以下步骤：
+对 `gitee-tracker`、`gitee-scm` 与 `team-studio` 重复以下步骤（`team-studio` 的打包产物在 `team-studio/dist/team-studio`）：
 
 1. 打开 **Settings → Extensions**，在「**Folder, ZIP, or URL**」输入框填入打包产物的**绝对路径**（例如 `/Users/…/openchamber-gitee/gitee-tracker/dist/gitee-tracker`，`gitee-scm` 用 `dist/gitee-scm`），点 **Add**；也可以点 **Browse folder** 选目录，或把 `dist/gitee-tracker` 压成 ZIP 后用 **Browse ZIP archive** / 直接拖入。注意要包含构建后的 JS（`dist/` 里已经是构建产物）。
 2. 宿主弹出权限复核对话框（**Allow {name}?** → **Review permissions** / **Allow and enable**），确认并启用：
    - **gitee-tracker** 申请：本地服务（`service`，以当前用户权限运行）、`prompt`（在会话中发消息，消耗 token 且可运行工具）、`sessions`（访问项目与会话，可在任意已注册项目/新 worktree 创建并打开会话）、`network`（通过 Settings → Integrations 连接的账号访问外部服务）；并说明其作为 tracker **Gitee Issues** 的读写（改状态、发会话评论，令牌留在 OpenChamber）。
    - **gitee-scm** 申请：本地服务（`service`）以及 `exec` 权限 `git`（服务会调用 `git` 二进制）；并说明其作为 Git 主机 **Gitee** 的 PR 操作。
+   - **team-studio** 申请：`files`（读写当前项目内的 `.ocgi/` 与 `.opencode/agents/team/`，无 `..` 逃逸）与 `filesystem`（只读 `~/.config/opencode` 下 `/agents`、`/skills`、`opencode.json(c)` 的资源目录）；**不申请**本地服务、`prompt`、`sessions` 或网络。
    - 安装后可在扩展卡片的 **Review permissions** 再次复核；以后版本若申请更多能力，需要重新批准。
 3. 安装完成后确认扩展卡片为启用状态；`gitee-tracker` 会在侧栏/扩展栏出现 **Gitee Tracker** 图标（打开 Workflow 面板）。
 
@@ -165,6 +180,18 @@ cd gitee-scm && bun run build && bun run typecheck && bun test test/ && bun run 
 - **多工作项 → 一个 PR**：主工作项用 `New Worktree`，其余工作项用 `Attach to session` 关联到同一会话，在同一分支完成全部改动后只开一个 PR，描述逐行写 `closes I8AAAA` 等；合并后逐个把工作项状态改为「已完成」（Source Board 状态菜单）并在每个工作项评论合并链接（`closes` 是否自动关单未验证，不依赖）。
 - **提交信息**：`<type>(<scope>): <摘要> (<编号>)`，如 `feat(export): add CSV export (I8UJ1K)`。
 - **会话自动评论**：打开 Session comments 后，新会话首次发送登记一个工作项并评论「开始」，完成/失败沿用同一工作项；一个会话只记录一个工作项（通常是最后关联的），多工作项时其余由代理手动补评论；公网 `http(s)` origin 才会发送。
+
+## Bot Studio 面板（`team-studio`）
+
+`team-studio` 是独立于 Gitee 集成的纯 panel 扩展：管理 `.ocgi` 约定层的主理人团队（名册 / bot 编辑 / OpenCode 资源目录），不调用其他扩展的 service，与 Gitee 流程靠同一份 `.ocgi/team.yaml` 约定联动。
+
+- **打开**：安装后在扩展栏点 **Bot Studio**（图标 `team-line`）。
+- **A 团队**：读当前项目 `.ocgi/team.yaml`、`.ocgi/templates/<id>.md`、`.opencode/agents/team/<id>.md`；运行文件存在 = 「在岗」，否则「缺员」并按 `fallback_policy` 显示「本次降级：缺 {role} → {fallback}」；模板已就绪但未上线可「从模板上线」/「全部上线」，模板与运行文件不一致可「以模板为准同步」；展示 `flows`（需求 / 任务 / 缺陷）的每一步承办角色与缺员兜底、`fallback_policy`、`conventions`。项目还没有 `.ocgi/team.yaml` 时显示初始化引导（可复制试点仓库 `ethicall_aplo` 的 `.ocgi/`）。
+- **B 编辑**：选一个 bot（主理人 + 8 个角色），表单编辑标题、模式、描述、职责、技能、MCP、兜底、约束（代码编辑权限 `edit` / `deny-edit` / `edit-tests-only`、`shell-ask`、`allow-own-skill`）与系统提示词 body；表单实时预览由约束推导的 `permissions`；「保存」依次写回 `.ocgi/templates/<id>.md` → `.opencode/agents/team/<id>.md` → `.ocgi/team.yaml`（OpenCode 热加载，无需重启）；「重置」丢弃未保存修改。
+- **C 资源**：读 `~/.config/opencode/opencode.json(c)`（`model` 与 `mcp.servers`）、`~/.config/opencode/skills`、项目 `.opencode/skills`、`~/.config/opencode/agents`、项目 `.opencode/agents` 与在岗的 `team/*`；技能/MCP 标注来源与绑定了它的团队角色；读取失败只给提示、不阻断团队/编辑页签。
+- **权限模型**：`contributes.capabilities = ["files"]` + `contributes.filesystem = ["~/.config/opencode", "~/.config/opencode/**"]`；无 `service`、无 `prompt` / `sessions`。项目相对路径只能落在当前打开的项目里，`..` 与越界 symlink 会被宿主拒绝。
+- **约定 ↔ 权限**：`deny-edit` → `edit * deny`；`edit-tests-only` → `edit * deny` + `edit test/** allow` + `edit docs/testing/** allow` + 每个技能 `skill <name> allow`；`shell-ask` → `shell * ask`；`allow-own-skill` → 每个技能 `skill <name> allow`；`mode: primary` → `subagent * allow`（规则从上到下、末条匹配生效）。
+- **已知限制**：只能编辑名册已有角色（不支持在面板里新增/删除角色，可手改 `team.yaml` 与模板后点「刷新」）；frontmatter 里未知的额外键会原样保留但没有表单控件（`model`、`steps`、`hidden` 等需手改或后续版本支持）；「以模板为准同步」是单向覆盖运行文件；独立浏览器（无宿主）只显示空态。详见 `team-studio/README.md`。
 
 ## 约束
 

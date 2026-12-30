@@ -15,7 +15,8 @@ fi
 
 TRACKER_SHIM="$ROOT/gitee-tracker/node_modules/@openchamber/sdk"
 SCM_SHIM="$ROOT/gitee-scm/node_modules/@openchamber/sdk"
-mkdir -p "$TRACKER_SHIM" "$SCM_SHIM"
+TEAM_SHIM="$ROOT/team-studio/node_modules/@openchamber/sdk"
+mkdir -p "$TRACKER_SHIM" "$SCM_SHIM" "$TEAM_SHIM"
 
 cat > "$TRACKER_SHIM/index.ts" <<'EOF'
 // Build-time shim: resolves @openchamber/sdk to the reference checkout's
@@ -62,4 +63,31 @@ cat > "$SCM_SHIM/package.json" <<'EOF'
 }
 EOF
 
-echo "SDK shims ready under gitee-tracker/node_modules/@openchamber/sdk and gitee-scm/node_modules/@openchamber/sdk -> $REF"
+cat > "$TEAM_SHIM/index.ts" <<'EOF'
+// Build-time shim: resolves @openchamber/sdk to the reference checkout's
+// zod-free runtime modules (guest host bridge). The bundler inlines these
+// into panel/main.js.
+export * from '../../../../../openchamber/packages/sdk/src/service-providers.ts';
+export * from '../../../../../openchamber/packages/sdk/src/service-host.ts';
+export * from '../../../../../openchamber/packages/sdk/src/host.ts';
+EOF
+cat > "$TEAM_SHIM/ui.ts" <<'EOF'
+// Build-time shim for @openchamber/sdk/ui (theme helpers only).
+export { applyHostReady, applyHostTheme } from '../../../../../openchamber/packages/sdk/src/ui/theme.ts';
+export type { ThemeRoot } from '../../../../../openchamber/packages/sdk/src/ui/theme.ts';
+EOF
+cat > "$TEAM_SHIM/package.json" <<'EOF'
+{
+  "name": "@openchamber/sdk",
+  "version": "2.8.2",
+  "private": true,
+  "type": "module",
+  "main": "./index.ts",
+  "exports": {
+    ".": "./index.ts",
+    "./ui": "./ui.ts"
+  }
+}
+EOF
+
+echo "SDK shims ready under gitee-tracker/, gitee-scm/ and team-studio/node_modules/@openchamber/sdk -> $REF"

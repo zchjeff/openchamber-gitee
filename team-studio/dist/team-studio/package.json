@@ -1,0 +1,28 @@
+{
+  "name": "team-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bot Studio: OpenChamber panel for the .ocgi team roster, bot roster/editor and OpenCode resource catalog",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.2"
+    },
+    "contributes": {
+      "capabilities": [
+        "files"
+      ],
+      "filesystem": [
+        "~/.config/opencode",
+        "~/.config/opencode/**"
+      ],
+      "panel": {
+        "id": "team-studio",
+        "name": "Bot Studio",
+        "icon": "team-line",
+        "entry": "panel/index.html"
+      }
+    }
+  }
+}
