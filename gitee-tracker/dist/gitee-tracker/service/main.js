@@ -319,10 +319,12 @@ var MAX_ENTERPRISES = 5;
 var DEFAULT_INSTANCE = "https://gitee.com";
 var REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var ENTERPRISE_PATTERN = /^[A-Za-z0-9_.-]+$/;
-var parseList = (value, pattern, cap) => {
+var normalizeEntries = (entries, pattern, cap) => {
   const seen = new Set;
   const found = [];
-  for (const entry of (value ?? "").split(/[\n,]+/)) {
+  for (const entry of entries) {
+    if (typeof entry !== "string")
+      continue;
     const trimmed = entry.trim();
     if (!trimmed || !pattern.test(trimmed))
       continue;
@@ -336,6 +338,10 @@ var parseList = (value, pattern, cap) => {
   }
   return found;
 };
+var parseList = (value, pattern, cap) => {
+  return normalizeEntries((value ?? "").split(/[\n,]+/), pattern, cap);
+};
+var normalizeRepos = (values) => normalizeEntries(values, REPO_PATTERN, MAX_REPOS);
 var parseInstance = (value) => {
   const trimmed = (value ?? "").trim().replace(/\/+$/, "");
   if (!/^https?:\/\/[^\s]+$/.test(trimmed))
@@ -582,6 +588,68 @@ class RepoAdapter {
 }
 var fetchRepoProject = async (call, owner, repo) => orNull(giteeApi(call, "GET", `/api/v5/repos/${seg(owner)}/${seg(repo)}`));
 
+// src/workflow-config.ts
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+var dataDirOf = (dataDir) => {
+  const value = (dataDir ?? process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? "").trim();
+  return value || null;
+};
+var workflowConfigPath = (dataDir) => {
+  const dir = dataDirOf(dataDir);
+  return dir ? path.join(dir, "workflow-config.json") : null;
+};
+var readWorkflowConfig = async (dataDir) => {
+  const file = workflowConfigPath(dataDir);
+  if (!file)
+    return null;
+  let raw;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object")
+    return null;
+  const record = parsed;
+  const token = typeof record.token === "string" ? record.token.trim().slice(0, 4096) : "";
+  if (!token)
+    return null;
+  return {
+    token,
+    instance: parseInstance(typeof record.instance === "string" ? record.instance : undefined),
+    repos: normalizeRepos(Array.isArray(record.repos) ? record.repos : [])
+  };
+};
+var writeWorkflowConfig = async (config, dataDir) => {
+  const file = workflowConfigPath(dataDir);
+  if (!file)
+    return false;
+  const payload = JSON.stringify({
+    token: config.token.trim().slice(0, 4096),
+    instance: parseInstance(config.instance),
+    repos: normalizeRepos(config.repos)
+  }, null, 2) + `
+`;
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, payload, { mode: 384 });
+  await chmod(file, 384);
+  return true;
+};
+var clearWorkflowConfig = async (dataDir) => {
+  const file = workflowConfigPath(dataDir);
+  if (!file)
+    return false;
+  await rm(file, { force: true });
+  return true;
+};
+
 // service/main.ts
 var LIST_PAGE_BUDGET = 24;
 var SCAN_PAGE_BUDGET = 4;
@@ -617,9 +685,9 @@ var accountEnterprises = async (gitee) => {
   }
   return found;
 };
-var loadAdapters = async (call) => {
+var loadAdapters = async (call, scope) => {
   const gitee = { instance: call.instance, request: call.request };
-  const settings = await readTrackerSettings();
+  const settings = scope ?? await readTrackerSettings();
   const adapters = [];
   if (settings.repos.length > 0) {
     for (const full of settings.repos) {
@@ -682,19 +750,34 @@ var scanIssues = async (adapter, budget, accept, stopAfter) => {
 };
 var WORKFLOW_TYPES = ["requirement", "task", "bug"];
 var isWorkflowType = (value) => WORKFLOW_TYPES.includes(value);
-var NOT_CONFIGURED_HINT = 'Open Settings → Integrations → Gitee and paste a personal access token with issues, notes, projects and user_info scopes into "Workflow panel Gitee access token".';
-var workflowGitee = async () => {
-  const settings = await readTrackerSettings();
-  if (!settings.token) {
+var NOT_CONFIGURED_HINT = '在面板里点「配置」粘贴 Gitee 私人令牌（需要 issues、notes、projects、user_info 权限）；也可在 Settings → Integrations → Gitee 的 "Workflow panel Gitee access token" 中配置。';
+var readWizardConfig = () => readWorkflowConfig().catch(() => null);
+var readEffectiveWorkflowConfig = async () => {
+  const [settings, wizard] = await Promise.all([readTrackerSettings(), readWizardConfig()]);
+  if (wizard) {
     return {
-      configured: false,
-      message: "尚未配置 Gitee 访问令牌，下面显示示例工作流。",
-      hint: NOT_CONFIGURED_HINT
+      source: "wizard",
+      token: wizard.token,
+      instance: wizard.instance,
+      repos: wizard.repos,
+      enterprises: settings.enterprises,
+      autoRepos: wizard.repos.length === 0,
+      wizard
     };
   }
-  const instance = settings.instance.replace(/\/+$/, "");
-  const token = settings.token;
-  const call = {
+  return {
+    source: settings.token ? "settings" : "none",
+    token: settings.token,
+    instance: settings.instance,
+    repos: settings.repos,
+    enterprises: settings.enterprises,
+    autoRepos: settings.repos.length === 0,
+    wizard: null
+  };
+};
+var directGiteeCall = (instanceValue, token) => {
+  const instance = instanceValue.replace(/\/+$/, "");
+  return {
     instance,
     request: async (options) => {
       const target = new URL(`${instance}${options.path.startsWith("/") ? options.path : `/${options.path}`}`);
@@ -721,7 +804,24 @@ var workflowGitee = async () => {
       }
     }
   };
-  return { configured: true, call, token };
+};
+var workflowGitee = async () => {
+  const config = await readEffectiveWorkflowConfig();
+  if (!config.token) {
+    return {
+      configured: false,
+      message: "尚未配置 Gitee 访问令牌，下面显示示例工作流。",
+      hint: NOT_CONFIGURED_HINT
+    };
+  }
+  return {
+    configured: true,
+    call: directGiteeCall(config.instance, config.token),
+    token: config.token,
+    source: config.source === "wizard" ? "wizard" : "settings",
+    repos: config.repos,
+    enterprises: config.enterprises
+  };
 };
 var workflowTypeOf = (issue) => {
   const type = `${issue.issue_type ?? ""} ${issue.issue_type_detail?.title ?? ""}`.trim();
@@ -764,7 +864,7 @@ var workflowItems = async (url) => {
     return { status: 200, body: { ok: true, configured: false, type, items: [], message: ready.message, hint: ready.hint } };
   }
   await giteeApi(ready.call, "GET", "/api/v5/user");
-  const adapters = await loadAdapters({ instance: ready.call.instance, account: null, request: ready.call.request });
+  const adapters = await loadAdapters({ instance: ready.call.instance, account: null, request: ready.call.request }, { repos: ready.repos, enterprises: ready.enterprises });
   const items = [];
   const seen = new Set;
   let partial = false;
@@ -820,7 +920,7 @@ var workflowComment = async (rawBody) => {
   if (!ready.configured) {
     return { status: 200, body: { ok: false, code: "NOT_CONFIGURED", message: ready.message, hint: ready.hint } };
   }
-  const adapters = await loadAdapters({ instance: ready.call.instance, account: null, request: ready.call.request });
+  const adapters = await loadAdapters({ instance: ready.call.instance, account: null, request: ready.call.request }, { repos: ready.repos, enterprises: ready.enterprises });
   let resolved = null;
   if (typeof input.containerId === "string" && typeof input.number === "string" && input.number.trim()) {
     const adapter = adapters.find((candidate) => candidate.container.id === input.containerId);
@@ -862,6 +962,160 @@ var workflowFailure = (error) => {
       code: authFailure ? "AUTH" : "GITEE_ERROR",
       message: authFailure ? "Gitee 拒绝了访问令牌，请检查令牌是否过期或权限不足。" : message,
       ...authFailure ? { hint: NOT_CONFIGURED_HINT } : {}
+    }
+  };
+};
+var parseSetupBody = (rawBody) => {
+  let parsed = {};
+  try {
+    parsed = JSON.parse(rawBody || "{}");
+  } catch {
+    return { ok: false, status: 400, body: { ok: false, code: "BAD_JSON", message: "请求内容不是 JSON。" } };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, status: 400, body: { ok: false, code: "BAD_JSON", message: "请求内容不是 JSON 对象。" } };
+  }
+  return { ok: true, input: parsed };
+};
+var setupTokenOf = (input, saved) => {
+  const typed = typeof input.token === "string" ? input.token.trim().slice(0, 4096) : "";
+  return typed || saved?.token || "";
+};
+var setupInstanceOf = (input, saved, settings) => {
+  const typed = typeof input.instance === "string" ? input.instance.trim() : "";
+  return parseInstance(typed || saved?.instance || settings.instance);
+};
+var setupFailure = (error) => {
+  const authFailure = error instanceof CallError && error.status === 401;
+  if (authFailure) {
+    return {
+      status: 401,
+      body: { ok: false, code: "AUTH", message: "Gitee 拒绝了访问令牌，请检查令牌是否过期或权限不足。" }
+    };
+  }
+  const status = error instanceof CallError && error.status >= 400 && error.status < 500 ? error.status : 502;
+  const message = error instanceof Error ? error.message : String(error);
+  return { status, body: { ok: false, code: "GITEE_ERROR", message } };
+};
+var setupProjectFullName = (project) => {
+  if (typeof project.full_name === "string" && project.full_name.trim())
+    return project.full_name.trim();
+  const ref = repoRefOf(project);
+  return ref ? `${ref.owner}/${ref.repo}` : "";
+};
+var workflowSetupStatus = async () => {
+  const config = await readEffectiveWorkflowConfig();
+  const body = {
+    ok: true,
+    configured: config.source !== "none",
+    source: config.source,
+    instance: config.instance,
+    repos: config.repos,
+    autoRepos: config.autoRepos
+  };
+  if (config.token) {
+    try {
+      const user = await giteeApi(directGiteeCall(config.instance, config.token), "GET", "/api/v5/user");
+      if (typeof user?.login === "string" && user.login)
+        body.login = user.login;
+      if (typeof user?.name === "string" && user.name)
+        body.name = user.name;
+    } catch {}
+  }
+  return { status: 200, body };
+};
+var workflowSetupVerify = async (rawBody) => {
+  const parsed = parseSetupBody(rawBody);
+  if (!parsed.ok)
+    return parsed;
+  const input = parsed.input;
+  const [saved, settings] = await Promise.all([readWizardConfig(), readTrackerSettings()]);
+  const token = setupTokenOf(input, saved);
+  if (!token) {
+    return { status: 400, body: { ok: false, code: "MISSING_TOKEN", message: "需要 Gitee 私人令牌。" } };
+  }
+  const instance = setupInstanceOf(input, saved, settings);
+  const call = directGiteeCall(instance, token);
+  try {
+    const user = await giteeApi(call, "GET", "/api/v5/user");
+    const projects = await giteeApi(call, "GET", "/api/v5/user/repos", {
+      query: { page: "1", per_page: "100" }
+    });
+    const repos = [];
+    for (const project of Array.isArray(projects) ? projects : []) {
+      const fullName = setupProjectFullName(project);
+      if (!fullName)
+        continue;
+      const entry = { fullName, private: project.private === true };
+      if (typeof project.html_url === "string" && project.html_url)
+        entry.htmlUrl = project.html_url;
+      if (typeof project.description === "string" && project.description.trim())
+        entry.description = project.description.trim();
+      repos.push(entry);
+      if (repos.length >= 100)
+        break;
+    }
+    const body = {
+      ok: true,
+      login: user.login,
+      instance,
+      repos
+    };
+    if (typeof user.name === "string" && user.name.trim())
+      body.name = user.name;
+    return { status: 200, body };
+  } catch (error) {
+    return setupFailure(error);
+  }
+};
+var workflowSetupSave = async (rawBody) => {
+  const parsed = parseSetupBody(rawBody);
+  if (!parsed.ok)
+    return parsed;
+  const input = parsed.input;
+  const [saved, settings] = await Promise.all([readWizardConfig(), readTrackerSettings()]);
+  const token = setupTokenOf(input, saved);
+  if (!token) {
+    return { status: 400, body: { ok: false, code: "MISSING_TOKEN", message: "需要 Gitee 私人令牌。" } };
+  }
+  const instance = setupInstanceOf(input, saved, settings);
+  let user;
+  try {
+    user = await giteeApi(directGiteeCall(instance, token), "GET", "/api/v5/user");
+  } catch (error) {
+    return setupFailure(error);
+  }
+  const repos = Array.isArray(input.repos) ? normalizeRepos(input.repos) : saved?.repos ?? [];
+  let written = false;
+  try {
+    written = await writeWorkflowConfig({ token, instance, repos });
+  } catch {
+    written = false;
+  }
+  if (!written) {
+    return { status: 500, body: { ok: false, code: "STORAGE_UNAVAILABLE", message: "无法保存向导配置：扩展数据目录不可用。" } };
+  }
+  return {
+    status: 200,
+    body: { ok: true, configured: true, source: "wizard", login: user.login, instance, repos }
+  };
+};
+var workflowSetupClear = async () => {
+  try {
+    await clearWorkflowConfig();
+  } catch {
+    return { status: 500, body: { ok: false, code: "STORAGE_UNAVAILABLE", message: "无法清除向导配置。" } };
+  }
+  const settings = await readTrackerSettings();
+  const configured = Boolean(settings.token);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      configured,
+      source: configured ? "settings" : "none",
+      repos: settings.repos,
+      instance: settings.instance
     }
   };
 };
@@ -1119,6 +1373,29 @@ var server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   if (url.pathname === "/health") {
     send(res, 200, { ok: true });
+    return;
+  }
+  if (url.pathname === "/workflow/setup") {
+    if (req.method !== "GET") {
+      send(res, 405, { ok: false, code: "METHOD_NOT_ALLOWED", message: "Use GET for /workflow/setup." });
+      return;
+    }
+    workflowSetupStatus().then(({ status, body }) => send(res, status, body)).catch((error) => {
+      const failure = workflowFailure(error);
+      send(res, failure.status, failure.body);
+    });
+    return;
+  }
+  if (url.pathname === "/workflow/setup/verify" || url.pathname === "/workflow/setup/save" || url.pathname === "/workflow/setup/clear") {
+    if (req.method !== "POST") {
+      send(res, 405, { ok: false, code: "METHOD_NOT_ALLOWED", message: `Use POST for ${url.pathname}.` });
+      return;
+    }
+    const route = url.pathname === "/workflow/setup/verify" ? workflowSetupVerify : url.pathname === "/workflow/setup/save" ? workflowSetupSave : async (_body) => workflowSetupClear();
+    readBody(req).then(route).then(({ status, body }) => send(res, status, body)).catch((error) => {
+      const failure = workflowFailure(error);
+      send(res, failure.status, failure.body);
+    });
     return;
   }
   if (url.pathname === "/workflow/items") {

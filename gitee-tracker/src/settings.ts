@@ -12,10 +12,11 @@ export type TrackerSettings = { repos: string[]; enterprises: string[]; token: s
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ENTERPRISE_PATTERN = /^[A-Za-z0-9_.-]+$/;
 
-const parseList = (value: string | undefined, pattern: RegExp, cap: number): string[] => {
+const normalizeEntries = (entries: readonly unknown[], pattern: RegExp, cap: number): string[] => {
   const seen = new Set<string>();
   const found: string[] = [];
-  for (const entry of (value ?? '').split(/[\n,]+/)) {
+  for (const entry of entries) {
+    if (typeof entry !== 'string') continue;
     const trimmed = entry.trim();
     if (!trimmed || !pattern.test(trimmed)) continue;
     const key = trimmed.toLowerCase();
@@ -27,7 +28,14 @@ const parseList = (value: string | undefined, pattern: RegExp, cap: number): str
   return found;
 };
 
-const parseInstance = (value: string | undefined): string => {
+const parseList = (value: string | undefined, pattern: RegExp, cap: number): string[] => {
+  return normalizeEntries((value ?? '').split(/[\n,]+/), pattern, cap);
+};
+
+/** Normalize a list of owner/repo entries: trim, validate, case-insensitive dedupe, cap at MAX_REPOS. */
+export const normalizeRepos = (values: readonly unknown[]): string[] => normalizeEntries(values, REPO_PATTERN, MAX_REPOS);
+
+export const parseInstance = (value: string | undefined): string => {
   const trimmed = (value ?? '').trim().replace(/\/+$/, '');
   if (!/^https?:\/\/[^\s]+$/.test(trimmed)) return DEFAULT_INSTANCE;
   try {

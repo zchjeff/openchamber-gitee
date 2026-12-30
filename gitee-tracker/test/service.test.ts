@@ -1,7 +1,9 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -12,6 +14,7 @@ import {
 } from '@openchamber/sdk';
 
 import { startFakeGitee, type FakeGitee } from './fake-gitee';
+import { clearWorkflowConfig, readWorkflowConfig, workflowConfigPath, writeWorkflowConfig } from '../src/workflow-config';
 
 // The tests spawn the BUILT service (service/main.js, node target) against a
 // fake Gitee forge and a fake OpenChamber host, exactly like the real host
@@ -39,6 +42,8 @@ let forge: FakeGitee;
 let serviceOrigin: string;
 let serviceProc: ChildProcess;
 let hostServer: ReturnType<typeof Bun.serve> | null = null;
+let serviceDataDir = '';
+const workflowConfigFile = (): string => join(serviceDataDir, 'workflow-config.json');
 
 /** What the extension's settings card has stored. */
 let storedSettings: Record<string, string> = { repos: 'octo/tea, octo/ops', enterprises: 'acme' };
@@ -127,6 +132,7 @@ const withWorkflowSettings = async <T>(run: () => Promise<T>): Promise<T> => {
 };
 
 beforeAll(async () => {
+  serviceDataDir = mkdtempSync(join(tmpdir(), 'gitee-tracker-data-'));
   forge = await startFakeGitee({ token: giteeToken });
 
   // The fake OpenChamber host: settings calls and the outbound relay.
@@ -200,6 +206,7 @@ beforeAll(async () => {
       OPENCHAMBER_SERVICE_PORT: String(port),
       OPENCHAMBER_SERVICE_TOKEN: serviceToken,
       OPENCHAMBER_HOST_CALLBACK_URL: `http://127.0.0.1:${hostServer.port}`,
+      OPENCHAMBER_SERVICE_DATA_DIR: serviceDataDir,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -223,10 +230,15 @@ beforeAll(async () => {
   serviceOrigin = `http://127.0.0.1:${port}`;
 });
 
+beforeEach(() => {
+  rmSync(workflowConfigFile(), { force: true });
+});
+
 afterAll(async () => {
   serviceProc?.kill();
   hostServer?.stop(true);
   await forge?.close();
+  if (serviceDataDir) rmSync(serviceDataDir, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -669,6 +681,271 @@ test('POST /workflow/comment validates input and unknown issues', async () => {
     const wrongMethod = await serviceJson('GET', '/workflow/comment');
     expect(wrongMethod.status).toBe(405);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Workflow panel setup wizard
+
+test('GET /workflow/setup reports none, settings and wizard states without leaking tokens', async () => {
+  const previous = storedSettings;
+  try {
+    storedSettings = {};
+    const none = await serviceJson('GET', '/workflow/setup');
+    expect(none.status).toBe(200);
+    expect(none.json).toMatchObject({ ok: true, configured: false, source: 'none', instance: 'https://gitee.com', repos: [], autoRepos: true });
+    expect(none.json).not.toHaveProperty('token');
+    expect(JSON.stringify(none.json)).not.toContain(giteeToken);
+
+    storedSettings = { token: giteeToken, instance: forge.origin, repos: 'octo/tea, octo/ops', enterprises: 'acme' };
+    const settings = await serviceJson('GET', '/workflow/setup');
+    expect(settings.status).toBe(200);
+    expect(settings.json).toMatchObject({
+      ok: true,
+      configured: true,
+      source: 'settings',
+      login: 'mona',
+      name: 'Mona Gitee',
+      instance: forge.origin,
+      repos: ['octo/tea', 'octo/ops'],
+      autoRepos: false,
+    });
+    expect(settings.json).not.toHaveProperty('token');
+    expect(JSON.stringify(settings.json)).not.toContain(giteeToken);
+
+    storedSettings = { token: 'wrong-settings-token', instance: 'https://wrong.example', repos: 'octo/ops', enterprises: 'acme' };
+    const saved = await serviceJson('POST', '/workflow/setup/save', { token: giteeToken, instance: forge.origin, repos: ['octo/tea'] });
+    expect(saved.status).toBe(200);
+    const wizard = await serviceJson('GET', '/workflow/setup');
+    expect(wizard.status).toBe(200);
+    expect(wizard.json).toMatchObject({
+      ok: true,
+      configured: true,
+      source: 'wizard',
+      login: 'mona',
+      instance: forge.origin,
+      repos: ['octo/tea'],
+      autoRepos: false,
+    });
+    expect(wizard.json).not.toHaveProperty('token');
+    expect(JSON.stringify(wizard.json)).not.toContain(giteeToken);
+    expect(JSON.stringify(wizard.json)).not.toContain('wrong-settings-token');
+  } finally {
+    storedSettings = previous;
+  }
+});
+
+test('workflow setup routes require the service bearer', async () => {
+  const response = await fetch(`${serviceOrigin}/workflow/setup`);
+  expect(response.status).toBe(401);
+});
+
+test('POST /workflow/setup/verify lists account repositories and turns away a bad token', async () => {
+  const previous = storedSettings;
+  try {
+    storedSettings = {};
+    const before = forge.state.requests.length;
+    const ok = await serviceJson('POST', '/workflow/setup/verify', { token: giteeToken, instance: forge.origin });
+    expect(ok.status).toBe(200);
+    expect(ok.json).toMatchObject({ ok: true, login: 'mona', name: 'Mona Gitee', instance: forge.origin });
+    expect(ok.json).not.toHaveProperty('token');
+    expect(ok.json.repos).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fullName: 'octo/tea', private: false, description: 'Tea timer firmware and recipes' }),
+      expect.objectContaining({ fullName: 'octo/ops', private: true, description: 'Operations runbooks' }),
+    ]));
+    for (const repo of ok.json.repos) {
+      expect(typeof repo.fullName).toBe('string');
+      expect(typeof repo.private).toBe('boolean');
+    }
+    const repoRequests = forge.state.requests.slice(before).filter((entry) => entry.path === '/api/v5/user/repos');
+    expect(repoRequests).toHaveLength(1);
+    expect(repoRequests[0].query).toContain('page=1');
+    expect(repoRequests[0].query).toContain('per_page=100');
+    expect(repoRequests[0].authorization).toBe(`token ${giteeToken}`);
+
+    const bad = await serviceJson('POST', '/workflow/setup/verify', { token: 'wrong-token', instance: forge.origin });
+    expect(bad.status).toBe(401);
+    expect(bad.json).toMatchObject({ ok: false, code: 'AUTH' });
+    expect(bad.json.message).toContain('拒绝了访问令牌');
+    expect(JSON.stringify(bad.json)).not.toContain('wrong-token');
+
+    const missing = await serviceJson('POST', '/workflow/setup/verify', {});
+    expect(missing.status).toBe(400);
+    expect(missing.json).toMatchObject({ ok: false, code: 'MISSING_TOKEN' });
+  } finally {
+    storedSettings = previous;
+  }
+});
+
+test('POST /workflow/setup/save writes mode 0600 config and normalizes repositories', async () => {
+  const previous = storedSettings;
+  try {
+    storedSettings = { token: 'wrong-settings-token', instance: 'https://wrong.example', enterprises: 'acme' };
+    const input = [
+      'octo/tea',
+      'OCTO/Tea',
+      'not-a-repo',
+      'octo/ops',
+      ' octo/tea ',
+      'bad name/repo',
+      ...Array.from({ length: 25 }, (_, index) => `octo/r${index}`),
+    ];
+    const saved = await serviceJson('POST', '/workflow/setup/save', {
+      token: giteeToken,
+      instance: `${forge.origin}/`,
+      repos: input,
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.json).toMatchObject({
+      ok: true,
+      configured: true,
+      source: 'wizard',
+      login: 'mona',
+      instance: forge.origin,
+    });
+    expect(saved.json.repos).toHaveLength(20);
+    expect(saved.json.repos.slice(0, 2)).toEqual(['octo/tea', 'octo/ops']);
+    expect(saved.json.repos).not.toContain('not-a-repo');
+    expect(saved.json.repos).not.toContain('bad name/repo');
+    expect(new Set(saved.json.repos.map((name: string) => name.toLowerCase())).size).toBe(20);
+    expect(JSON.stringify(saved.json)).not.toContain(giteeToken);
+
+    expect(existsSync(workflowConfigFile())).toBe(true);
+    expect(statSync(workflowConfigFile()).mode & 0o777).toBe(0o600);
+    const onDisk = JSON.parse(readFileSync(workflowConfigFile(), 'utf8'));
+    expect(onDisk).toEqual({ token: giteeToken, instance: forge.origin, repos: saved.json.repos });
+  } finally {
+    storedSettings = previous;
+  }
+});
+
+test('POST /workflow/setup/save reuses a stored wizard token and refuses an invalid token without writing', async () => {
+  const previous = storedSettings;
+  try {
+    storedSettings = {};
+    const bad = await serviceJson('POST', '/workflow/setup/save', { token: 'wrong-token', instance: forge.origin, repos: ['octo/tea'] });
+    expect(bad.status).toBe(401);
+    expect(bad.json).toMatchObject({ ok: false, code: 'AUTH' });
+    expect(existsSync(workflowConfigFile())).toBe(false);
+
+    const missing = await serviceJson('POST', '/workflow/setup/save', { repos: [] });
+    expect(missing.status).toBe(400);
+    expect(missing.json).toMatchObject({ ok: false, code: 'MISSING_TOKEN' });
+    expect(existsSync(workflowConfigFile())).toBe(false);
+
+    const first = await serviceJson('POST', '/workflow/setup/save', { token: giteeToken, instance: forge.origin, repos: ['octo/tea'] });
+    expect(first.status).toBe(200);
+    const second = await serviceJson('POST', '/workflow/setup/save', { repos: ['octo/ops'] });
+    expect(second.status).toBe(200);
+    expect(second.json).toMatchObject({ ok: true, login: 'mona', instance: forge.origin, repos: ['octo/ops'] });
+    expect(JSON.parse(readFileSync(workflowConfigFile(), 'utf8')).token).toBe(giteeToken);
+  } finally {
+    storedSettings = previous;
+  }
+});
+
+test('POST /workflow/setup/clear deletes the wizard config and falls back to settings', async () => {
+  const previous = storedSettings;
+  try {
+    storedSettings = { token: giteeToken, instance: forge.origin, repos: 'octo/tea, octo/ops', enterprises: 'acme' };
+    const saved = await serviceJson('POST', '/workflow/setup/save', { token: giteeToken, instance: forge.origin, repos: ['octo/paged'] });
+    expect(saved.status).toBe(200);
+    expect(existsSync(workflowConfigFile())).toBe(true);
+    const before = await serviceJson('GET', '/workflow/setup');
+    expect(before.json).toMatchObject({ source: 'wizard', repos: ['octo/paged'] });
+
+    const cleared = await serviceJson('POST', '/workflow/setup/clear', {});
+    expect(cleared.status).toBe(200);
+    expect(cleared.json).toMatchObject({
+      ok: true,
+      configured: true,
+      source: 'settings',
+      repos: ['octo/tea', 'octo/ops'],
+      instance: forge.origin,
+    });
+    expect(cleared.json).not.toHaveProperty('token');
+    expect(JSON.stringify(cleared.json)).not.toContain(giteeToken);
+    expect(existsSync(workflowConfigFile())).toBe(false);
+
+    const after = await serviceJson('GET', '/workflow/setup');
+    expect(after.json).toMatchObject({ configured: true, source: 'settings', login: 'mona', repos: ['octo/tea', 'octo/ops'] });
+
+    const clearedAgain = await serviceJson('POST', '/workflow/setup/clear', {});
+    expect(clearedAgain.status).toBe(200);
+    expect(clearedAgain.json).toMatchObject({ ok: true, configured: true, source: 'settings' });
+
+    storedSettings = {};
+    const none = await serviceJson('POST', '/workflow/setup/clear', {});
+    expect(none.status).toBe(200);
+    expect(none.json).toMatchObject({ ok: true, configured: false, source: 'none', repos: [], instance: 'https://gitee.com' });
+  } finally {
+    storedSettings = previous;
+  }
+});
+
+test('/workflow/items prefers wizard token and repositories while the tracker provider keeps Settings', async () => {
+  const previous = storedSettings;
+  try {
+    storedSettings = { token: 'wrong-settings-token', instance: forge.origin, repos: 'octo/ops', enterprises: 'acme' };
+    const saved = await serviceJson('POST', '/workflow/setup/save', { token: giteeToken, instance: forge.origin, repos: ['octo/tea'] });
+    expect(saved.status).toBe(200);
+
+    const before = forge.state.requests.length;
+    const tasks = await serviceJson('GET', '/workflow/items?type=task');
+    expect(tasks.status).toBe(200);
+    expect(tasks.json.configured).toBe(true);
+    const keys = tasks.json.items.map((item: any) => item.containerKey);
+    expect(keys).toContain('octo/tea');
+    expect(keys).not.toContain('octo/ops');
+    expect(keys).toContain('acme');
+    const workflowRequests = forge.state.requests.slice(before);
+    expect(workflowRequests.length).toBeGreaterThan(0);
+    expect(workflowRequests.every((entry) => entry.authorization === `token ${giteeToken}`)).toBe(true);
+
+    storedSettings = { token: giteeToken, instance: forge.origin, repos: 'octo/ops', enterprises: 'acme' };
+    const containers = await read('containers.list', {});
+    expect(containers.containers).toEqual([
+      { id: 'repo:octo/ops', key: 'octo/ops', name: 'Operations' },
+      { id: 'ent:acme', key: 'acme', name: 'Acme Inc', kind: 'project' },
+    ]);
+  } finally {
+    storedSettings = previous;
+  }
+});
+
+test('wizard with empty repositories falls back to the account repository list', async () => {
+  const previous = storedSettings;
+  try {
+    storedSettings = { token: 'wrong-settings-token', instance: forge.origin, repos: 'octo/tea', enterprises: 'acme' };
+    const saved = await serviceJson('POST', '/workflow/setup/save', { token: giteeToken, instance: forge.origin, repos: [] });
+    expect(saved.status).toBe(200);
+    expect(saved.json.repos).toEqual([]);
+    const setup = await serviceJson('GET', '/workflow/setup');
+    expect(setup.json).toMatchObject({ source: 'wizard', repos: [], autoRepos: true });
+
+    const before = forge.state.requests.length;
+    const bugs = await serviceJson('GET', '/workflow/items?type=bug');
+    expect(bugs.status).toBe(200);
+    expect(bugs.json.configured).toBe(true);
+    const fallback = forge.state.requests.slice(before)
+      .filter((entry) => entry.path === '/api/v5/user/repos' && entry.query.includes('per_page=20'));
+    expect(fallback.length).toBeGreaterThan(0);
+  } finally {
+    storedSettings = previous;
+  }
+});
+
+test('workflow-config storage tolerates an unset OPENCHAMBER_SERVICE_DATA_DIR', async () => {
+  const previous = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
+  delete process.env.OPENCHAMBER_SERVICE_DATA_DIR;
+  try {
+    expect(workflowConfigPath()).toBeNull();
+    expect(await readWorkflowConfig()).toBeNull();
+    expect(await writeWorkflowConfig({ token: 'x', instance: 'https://gitee.com', repos: [] })).toBe(false);
+    expect(await clearWorkflowConfig()).toBe(false);
+  } finally {
+    if (previous === undefined) delete process.env.OPENCHAMBER_SERVICE_DATA_DIR;
+    else process.env.OPENCHAMBER_SERVICE_DATA_DIR = previous;
+  }
 });
 
 // ---------------------------------------------------------------------------

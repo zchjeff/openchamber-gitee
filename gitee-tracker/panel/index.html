@@ -142,6 +142,29 @@
       .modal pre { margin: 9px 0 12px; white-space: pre-wrap; word-break: break-word; background: #1b1a19; border: 1px solid #353330; border-radius: 8px; padding: 10px 12px; color: #c9c7bf; font-family: var(--mono); font-size: 11px; max-height: 260px; overflow: auto; line-height: 1.55; }
       .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
       .footer-note { color: var(--muted); font-size: 11px; margin-top: 14px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .wizard { border-color: rgba(237,180,73,.38); box-shadow: 0 8px 26px rgba(0,0,0,.18); }
+      .wizard .wizard-connected { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+      .wizard .wizard-connected strong { color: var(--green); }
+      .wizard .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 11px; }
+      .wizard .field label { color: var(--muted); font-size: 12px; }
+      .wizard .input { width: 100%; background: #191817; border: 1px solid var(--border); color: var(--text); border-radius: 7px; padding: 7px 10px; min-height: 32px; font: inherit; }
+      .wizard .input:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+      .wizard .input::placeholder { color: #77746c; }
+      .wizard-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+      .wizard-toolbar .input { flex: 1 1 220px; width: auto; }
+      .wizard-switch { margin: 0 0 8px; }
+      .wizard-error { margin-bottom: 10px; }
+      .wizard-loading { margin: 8px 0; padding: 18px 12px; }
+      .wizard-empty { padding: 12px; border: 1px dashed var(--border); border-radius: 8px; text-align: center; margin: 8px 0; }
+      .wizard-note { margin: 10px 0 0; padding: 8px 10px; }
+      .wizard-foot { margin-top: 8px; }
+      .repo-list { display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow: auto; border: 1px solid #302f2d; border-radius: 8px; padding: 5px; background: #191817; }
+      .repo-item { display: flex; align-items: flex-start; gap: 9px; padding: 6px 7px; border-radius: 6px; cursor: pointer; }
+      .repo-item:hover { background: rgba(255,255,255,.035); }
+      .repo-item input[type="checkbox"] { margin-top: 2px; accent-color: var(--gold); }
+      .repo-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+      .repo-name { font-family: var(--mono); font-size: 12px; color: var(--text); }
+      .repo-desc { flex: 1 1 100%; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       @media (max-width: 760px) {
         #root { padding: 13px 12px 26px; }
         .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

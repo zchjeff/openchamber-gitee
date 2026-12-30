@@ -85,6 +85,7 @@ export type GiteeProject = {
   html_url?: string | null;
   namespace?: { path?: string | null } | null;
   private?: boolean;
+  description?: string | null;
 };
 
 export type GiteeEnterprise = {

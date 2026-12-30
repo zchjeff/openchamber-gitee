@@ -40,8 +40,36 @@ type TabData = {
 
 type ModalState = { item: WorkflowItem; branch: string; prompt: string; planText: string } | null;
 
+type SetupRepo = { fullName: string; private: boolean; htmlUrl?: string; description?: string };
+
+type SetupInfo = {
+  loaded: boolean;
+  configured: boolean;
+  source: 'wizard' | 'settings' | 'none';
+  login?: string;
+  name?: string;
+  instance: string;
+  repos: string[];
+  autoRepos: boolean;
+};
+
+type WizardState = {
+  open: boolean;
+  editing: boolean;
+  step: 'token' | 'repos';
+  token: string;
+  changeToken: boolean;
+  busy: boolean;
+  loadingRepos: boolean;
+  error: string;
+  login: string;
+  repos: SetupRepo[];
+  selected: string[];
+  search: string;
+};
+
 const SETUP_HINT =
-  '在 Settings → Integrations → Gitee 的 “Workflow panel Gitee access token” 填入个人访问令牌（需要 issues、notes、projects、user_info 权限），保存后刷新本面板。';
+  '在面板里点「配置」粘贴 Gitee 私人令牌（需要 issues、notes、projects、user_info 权限）；也可在 Settings → Integrations → Gitee 的 “Workflow panel Gitee access token” 填入个人访问令牌，保存后刷新本面板。';
 
 const STEPS: Record<TabKey, string[]> = {
   requirement: ['需求评估', '任务拆分', '排期', '就绪，开工'],
@@ -86,6 +114,30 @@ const initialTab = (): TabData => ({
   loading: false, loaded: false, items: [], configured: false, usingDemo: false, feedback: null,
 });
 
+const initialSetup = (): SetupInfo => ({
+  loaded: false,
+  configured: false,
+  source: 'none',
+  instance: '',
+  repos: [],
+  autoRepos: true,
+});
+
+const initialWizard = (): WizardState => ({
+  open: false,
+  editing: false,
+  step: 'token',
+  token: '',
+  changeToken: false,
+  busy: false,
+  loadingRepos: false,
+  error: '',
+  login: '',
+  repos: [],
+  selected: [],
+  search: '',
+});
+
 const state = {
   booted: false,
   hasHost: false,
@@ -94,6 +146,9 @@ const state = {
   selected: { requirement: 0, task: 0, bug: 0 } as Record<TabKey, number>,
   detailsOpen: new Set<string>(['task:架构', 'task:API 设计']),
   modal: null as ModalState,
+  setup: initialSetup(),
+  wizard: initialWizard(),
+  setupSkipped: false,
 };
 
 const host = connectHost();
@@ -397,6 +452,299 @@ const loadTab = async (tab: TabKey, force = false): Promise<void> => {
   render();
 };
 
+const parseServiceBody = (raw: string): Record<string, unknown> => {
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+};
+
+const setupReposOf = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+
+const loadSetup = async (): Promise<void> => {
+  if (!state.hasHost) {
+    state.setup = { ...initialSetup(), loaded: true };
+    render();
+    return;
+  }
+  try {
+    const response = await host.serviceRequest({ method: 'GET', path: '/workflow/setup' });
+    const body = parseServiceBody(response.body);
+    if (response.status < 400 && body.ok !== false) {
+      const source = body.source === 'wizard' ? 'wizard' : body.source === 'settings' ? 'settings' : 'none';
+      const repos = setupReposOf(body.repos);
+      state.setup = {
+        loaded: true,
+        configured: body.configured === true,
+        source,
+        login: typeof body.login === 'string' && body.login ? body.login : undefined,
+        name: typeof body.name === 'string' && body.name ? body.name : undefined,
+        instance: typeof body.instance === 'string' ? body.instance : '',
+        repos,
+        autoRepos: typeof body.autoRepos === 'boolean' ? body.autoRepos : repos.length === 0,
+      };
+    } else {
+      state.setup = { ...initialSetup(), loaded: true };
+    }
+  } catch {
+    state.setup = { ...initialSetup(), loaded: true };
+  }
+  if (!state.setup.configured && !state.setupSkipped && !state.wizard.open) {
+    state.wizard = { ...initialWizard(), open: true };
+  }
+  render();
+};
+
+const refreshWizardRepos = async (): Promise<void> => {
+  if (!state.hasHost) return;
+  try {
+    const response = await host.serviceRequest({
+      method: 'POST',
+      path: '/workflow/setup/verify',
+      body: JSON.stringify({}),
+    });
+    const body = parseServiceBody(response.body);
+    if (response.status < 400 && body.ok !== false) {
+      const repos = Array.isArray(body.repos) ? body.repos as SetupRepo[] : [];
+      state.wizard = {
+        ...state.wizard,
+        loadingRepos: false,
+        error: '',
+        login: typeof body.login === 'string' && body.login ? body.login : state.wizard.login,
+        repos: repos.filter((repo) => typeof repo?.fullName === 'string'),
+      };
+    } else {
+      const message = typeof body.message === 'string' && body.message
+        ? body.message
+        : '读取仓库失败（HTTP ' + response.status + '）。';
+      state.wizard = { ...state.wizard, loadingRepos: false, error: message };
+    }
+  } catch (error) {
+    state.wizard = {
+      ...state.wizard,
+      loadingRepos: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  render();
+};
+
+const openWizard = (): void => {
+  if (!state.hasHost) return;
+  if (state.setup.configured) {
+    const selected = [...state.setup.repos];
+    const fallbackRepos = state.setup.repos.map((fullName) => ({ fullName, private: false }));
+    if (state.setup.source === 'wizard') {
+      state.wizard = {
+        ...initialWizard(),
+        open: true,
+        editing: true,
+        step: 'repos',
+        loadingRepos: true,
+        login: state.setup.login ?? '',
+        repos: fallbackRepos,
+        selected,
+      };
+      render();
+      void refreshWizardRepos();
+    } else {
+      state.wizard = {
+        ...initialWizard(),
+        open: true,
+        editing: true,
+        step: 'token',
+        changeToken: true,
+        login: state.setup.login ?? '',
+        repos: fallbackRepos,
+        selected,
+      };
+      render();
+    }
+    return;
+  }
+  state.setupSkipped = false;
+  state.wizard = { ...initialWizard(), open: true, editing: false, step: 'token' };
+  render();
+};
+
+const skipWizard = (): void => {
+  state.setupSkipped = true;
+  state.wizard = initialWizard();
+  render();
+};
+
+const verifyWizard = async (): Promise<void> => {
+  if (state.wizard.busy) return;
+  const token = state.wizard.token.trim();
+  const tokenRequired = !state.wizard.editing || state.wizard.changeToken || state.setup.source !== 'wizard';
+  if (tokenRequired && !token) {
+    state.wizard = { ...state.wizard, error: '请输入 Gitee 私人令牌。' };
+    render();
+    return;
+  }
+  state.wizard = { ...state.wizard, busy: true, error: '' };
+  render();
+  try {
+    const payload: Record<string, unknown> = {};
+    if (token) payload.token = token;
+    const response = await host.serviceRequest({
+      method: 'POST',
+      path: '/workflow/setup/verify',
+      body: JSON.stringify(payload),
+    });
+    const body = parseServiceBody(response.body);
+    if (response.status >= 400 || body.ok === false) {
+      const message = typeof body.message === 'string' && body.message
+        ? body.message
+        : '令牌验证失败（HTTP ' + response.status + '）。';
+      state.wizard = { ...state.wizard, busy: false, error: message };
+      render();
+      toast('error', message);
+      return;
+    }
+    const repos = (Array.isArray(body.repos) ? body.repos as SetupRepo[] : [])
+      .filter((repo) => typeof repo?.fullName === 'string');
+    const valid = new Set(repos.map((repo) => repo.fullName.toLowerCase()));
+    const selected = state.wizard.selected.filter((name) => valid.has(name.toLowerCase()));
+    state.wizard = {
+      ...state.wizard,
+      busy: false,
+      error: '',
+      step: 'repos',
+      login: typeof body.login === 'string' && body.login ? body.login : state.wizard.login,
+      repos,
+      selected,
+    };
+    render();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    state.wizard = { ...state.wizard, busy: false, error: message };
+    render();
+    toast('error', message);
+  }
+};
+
+const resetTabs = (): void => {
+  const keys: TabKey[] = ['requirement', 'task', 'bug'];
+  for (const key of keys) {
+    state.data[key] = { ...initialTab(), feedback: state.data[key].feedback ?? null };
+    state.selected[key] = 0;
+  }
+};
+
+const reloadTabsAfterSetupChange = async (): Promise<void> => {
+  resetTabs();
+  render();
+  await loadTab(state.active, true);
+};
+
+const saveWizard = async (): Promise<void> => {
+  if (state.wizard.busy) return;
+  const wizard = state.wizard;
+  const token = wizard.token.trim();
+  const payload: Record<string, unknown> = { repos: [...wizard.selected] };
+  if (token && (!wizard.editing || wizard.changeToken || state.setup.source !== 'wizard')) {
+    payload.token = token;
+  }
+  state.wizard = { ...wizard, busy: true, error: '' };
+  render();
+  try {
+    const response = await host.serviceRequest({
+      method: 'POST',
+      path: '/workflow/setup/save',
+      body: JSON.stringify(payload),
+    });
+    const body = parseServiceBody(response.body);
+    if (response.status >= 400 || body.ok === false) {
+      const message = typeof body.message === 'string' && body.message
+        ? body.message
+        : '保存配置失败（HTTP ' + response.status + '）。';
+      state.wizard = { ...state.wizard, busy: false, error: message };
+      render();
+      toast('error', message);
+      return;
+    }
+    const saved = setupReposOf(body.repos);
+    const login = typeof body.login === 'string' && body.login ? body.login : wizard.login;
+    state.setup = {
+      loaded: true,
+      configured: true,
+      source: 'wizard',
+      login: login || state.setup.login,
+      name: state.setup.name,
+      instance: typeof body.instance === 'string' ? body.instance : state.setup.instance,
+      repos: saved,
+      autoRepos: saved.length === 0,
+    };
+    state.wizard = initialWizard();
+    state.setupSkipped = false;
+    toast('success', 'Gitee 配置已保存');
+    await reloadTabsAfterSetupChange();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    state.wizard = { ...state.wizard, busy: false, error: message };
+    render();
+    toast('error', message);
+  }
+};
+
+const clearWizardConfig = async (): Promise<void> => {
+  if (state.wizard.busy) return;
+  state.wizard = { ...state.wizard, busy: true, error: '' };
+  render();
+  try {
+    const response = await host.serviceRequest({
+      method: 'POST',
+      path: '/workflow/setup/clear',
+      body: JSON.stringify({}),
+    });
+    const body = parseServiceBody(response.body);
+    if (response.status >= 400 || body.ok === false) {
+      const message = typeof body.message === 'string' && body.message
+        ? body.message
+        : '断开向导配置失败（HTTP ' + response.status + '）。';
+      state.wizard = { ...state.wizard, busy: false, error: message };
+      render();
+      toast('error', message);
+      return;
+    }
+    const repos = setupReposOf(body.repos);
+    state.wizard = initialWizard();
+    state.setup = {
+      loaded: true,
+      configured: body.configured === true,
+      source: body.source === 'settings' ? 'settings' : 'none',
+      instance: typeof body.instance === 'string' ? body.instance : '',
+      repos,
+      autoRepos: repos.length === 0,
+    };
+    state.setupSkipped = false;
+    toast('info', '已断开向导配置');
+    await loadSetup();
+    await reloadTabsAfterSetupChange();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    state.wizard = { ...state.wizard, busy: false, error: message };
+    render();
+    toast('error', message);
+  }
+};
+
+const toggleWizardRepo = (fullName: string, checked: boolean): void => {
+  const key = fullName.toLowerCase();
+  const current = state.wizard.selected;
+  if (checked) {
+    if (!current.some((name) => name.toLowerCase() === key)) {
+      state.wizard = { ...state.wizard, selected: [...current, fullName] };
+    }
+  } else {
+    state.wizard = { ...state.wizard, selected: current.filter((name) => name.toLowerCase() !== key) };
+  }
+};
+
 const postComment = async (tab: TabKey, text: string, successTitle: string): Promise<void> => {
   const item = selectedItem(tab);
   if (!item) return;
@@ -491,17 +839,131 @@ const startSessionWithItem = async (tab: TabKey, item: WorkflowItem, branch: str
 // ---------------------------------------------------------------------------
 // Rendering.
 
+const wizardVisibleRepos = (): SetupRepo[] => {
+  const query = state.wizard.search.trim().toLowerCase();
+  return state.wizard.repos
+    .filter((repo) => !query || repo.fullName.toLowerCase().includes(query) || (repo.description ?? '').toLowerCase().includes(query))
+    .slice(0, 100);
+};
+
+const wizardTokenField = (): string =>
+  '<div class="field"><label for="wizard-token">Gitee 私人令牌</label>' +
+  '<input id="wizard-token" class="input" type="password" data-field="wizard-token" autocomplete="off" spellcheck="false" placeholder="scopes: issues, notes, projects, user_info" value="' + esc(state.wizard.token) + '"></div>';
+
+const renderWizard = (): string => {
+  if (!state.hasHost || !state.wizard.open) return '';
+  const wizard = state.wizard;
+  const editing = wizard.editing;
+  const tokenVisible = !editing || editing && (wizard.changeToken || state.setup.source !== 'wizard');
+  let inner = '<div class="card-head"><div><h2>连接 Gitee</h2>' +
+    '<div class="hint">令牌只保存在本扩展数据目录（workflow-config.json），无需进设置页。</div></div>' +
+    '<span class="chip gold">' + (editing ? '修改配置' : '配置向导') + '</span></div>';
+  if (wizard.error) {
+    inner += '<div class="banner error wizard-error"><span class="icon">!</span><div><strong>连接 Gitee 失败</strong><div class="small">' + esc(wizard.error) + '</div></div></div>';
+  }
+  if (wizard.step === 'token') {
+    if (editing && state.setup.source !== 'wizard') {
+      inner += '<div class="wizard-connected">当前使用 Settings → Integrations → Gitee 卡片的令牌；输入私人令牌以保存为向导配置。</div>';
+    } else if (editing && wizard.login) {
+      inner += '<div class="wizard-connected">当前已连接 <strong>' + esc(wizard.login) + '</strong>。</div>';
+    }
+    if (tokenVisible) inner += wizardTokenField();
+    inner += '<div class="actions">' +
+      '<button class="btn primary" data-action="wizard-verify"' + (wizard.busy ? ' disabled' : '') + '>' +
+      (wizard.busy ? '正在验证…' : '连接并读取仓库') + '</button>' +
+      (editing
+        ? '<button class="btn ghost" data-action="wizard-cancel"' + (wizard.busy ? ' disabled' : '') + '>取消</button>'
+        : '<button class="btn ghost" data-action="wizard-skip">暂时跳过</button>') +
+      (editing && state.setup.source === 'wizard'
+        ? '<button class="btn coral" data-action="wizard-clear"' + (wizard.busy ? ' disabled' : '') + '>断开向导配置</button>'
+        : '') +
+      '</div>';
+    if (!editing) {
+      inner += '<div class="hint wizard-foot">令牌仅保存在扩展数据目录，不会展示在任何接口响应或日志中；暂时跳过可继续看示例数据。</div>';
+    }
+    return '<section class="card wizard" aria-label="Gitee 配置向导">' + inner + '</section>';
+  }
+
+  const login = wizard.login || state.setup.login || 'Gitee';
+  const shown = wizardVisibleRepos();
+  const selectedKeys = new Set(wizard.selected.map((name) => name.toLowerCase()));
+  const selectedCount = wizard.selected.length;
+  inner += '<div class="wizard-connected">已连接 <strong>' + esc(login) + '</strong>' + (editing ? ' · 可调整关注的仓库' : ' · 勾选要关注的仓库') + '</div>';
+  if (editing && wizard.changeToken) {
+    inner += wizardTokenField() + '<div class="hint">留空保存则继续使用当前令牌；填写后保存会先验证新令牌。</div>';
+  }
+  if (editing) {
+    inner += '<div class="actions wizard-switch"><button class="btn ghost" data-action="wizard-change-token">更换令牌</button></div>';
+  }
+  inner += '<div class="wizard-toolbar">' +
+    '<input id="wizard-search" class="input" type="search" data-field="wizard-search" placeholder="搜索仓库…" value="' + esc(wizard.search) + '">' +
+    '<button class="btn ghost" data-action="wizard-select-all"' + (wizard.loadingRepos || shown.length === 0 ? ' disabled' : '') + '>全选</button>' +
+    '<button class="btn ghost" data-action="wizard-clear-selection"' + (selectedCount === 0 ? ' disabled' : '') + '>清空</button>' +
+    '<span class="chip' + (selectedCount > 0 ? ' gold' : '') + '">已选 ' + selectedCount + ' 个仓库</span>' +
+    '</div>';
+  if (wizard.loadingRepos) {
+    inner += '<div class="loading wizard-loading"><span class="spinner"></span>正在读取仓库…</div>';
+  } else if (shown.length === 0) {
+    inner += '<div class="hint wizard-empty">' +
+      (wizard.repos.length === 0 ? '没有读取到仓库；可返回更换令牌，或保存后自动使用账号下前 20 个仓库。' : '没有匹配的仓库。') +
+      '</div>';
+  } else {
+    inner += '<div class="repo-list">' + shown.map((repo) => {
+      const checked = selectedKeys.has(repo.fullName.toLowerCase());
+      const description = repo.description ? String(repo.description) : '';
+      return '<label class="repo-item">' +
+        '<input type="checkbox" class="repo-check" data-repo="' + esc(repo.fullName) + '"' + (checked ? ' checked' : '') + '>' +
+        '<span class="repo-main">' +
+        '<span class="repo-name">' + esc(repo.fullName) + '</span>' +
+        '<span class="chip ' + (repo.private ? 'coral' : '') + '">' + (repo.private ? '私有' : '公开') + '</span>' +
+        (description ? '<span class="repo-desc" title="' + esc(description) + '">' + esc(description) + '</span>' : '') +
+        '</span></label>';
+    }).join('') + '</div>';
+    if (wizard.repos.length > shown.length && shown.length === 100) {
+      inner += '<div class="hint wizard-foot">仅显示前 100 个仓库，请用搜索缩小范围。</div>';
+    }
+  }
+  if (selectedCount === 0) {
+    inner += '<div class="banner warn wizard-note"><span class="icon">◇</span><div><div class="small">不选 = 自动使用账号下前 20 个仓库</div></div></div>';
+  } else {
+    inner += '<div class="hint wizard-foot">已选 ' + selectedCount + ' 个仓库（最多保存 20 个；不选 = 自动使用账号下前 20 个仓库）。</div>';
+  }
+  inner += '<div class="actions">' +
+    '<button class="btn primary" data-action="wizard-save"' + (wizard.busy ? ' disabled' : '') + '>' +
+    (wizard.busy ? '正在保存…' : '保存并开始') + '</button>' +
+    (editing ? '' : '<button class="btn ghost" data-action="wizard-back"' + (wizard.busy ? ' disabled' : '') + '>返回修改令牌</button>') +
+    (editing ? '<button class="btn ghost" data-action="wizard-cancel"' + (wizard.busy ? ' disabled' : '') + '>取消</button>'
+      : '<button class="btn ghost" data-action="wizard-skip">暂时跳过</button>') +
+    (editing ? '<button class="btn coral" data-action="wizard-clear"' + (wizard.busy ? ' disabled' : '') + '>断开向导配置</button>' : '') +
+    '</div>';
+  return '<section class="card wizard" aria-label="Gitee 配置向导">' + inner + '</section>';
+};
+
 const renderTopbar = (): string => {
   const tab = state.active;
   const data = state.data[tab];
-  const badge = !state.hasHost
-    ? '<span class="pill demo">示例模式 · 独立预览</span>'
-    : data.configured
+  let badge: string;
+  if (!state.hasHost) {
+    badge = '<span class="pill demo">示例模式 · 独立预览</span>';
+  } else if (state.setup.loaded) {
+    if (state.setup.configured) {
+      const login = state.setup.login || 'Gitee';
+      const detail = state.setup.autoRepos ? '自动' : state.setup.repos.length + ' 个仓库';
+      badge = '<span class="pill live">已连接 ' + esc(login) + ' · ' + esc(detail) + '</span>';
+    } else {
+      badge = '<span class="pill demo">示例模式 · 待配置令牌</span>';
+    }
+  } else {
+    badge = data.configured
       ? '<span class="pill live">● 已连接 Gitee</span>'
       : '<span class="pill demo">示例模式 · 待配置令牌</span>';
+  }
+  const setupButton = state.hasHost
+    ? '<button class="btn ghost" data-action="open-setup" title="配置 Gitee 令牌与关注仓库">配置</button>'
+    : '';
   return '<div class="topbar">' +
     '<div class="brand"><div class="brand-mark">流</div><div><h1>工作流</h1><div class="subtitle">Gitee 事项 · 评估 / 拆分 / playbook / 缺陷处置</div></div></div>' +
-    '<div class="top-actions">' + badge +
+    '<div class="top-actions">' + badge + setupButton +
     '<button class="btn ghost" data-action="refresh" title="重新读取当前页签的 Gitee 事项">↻ 刷新</button>' +
     '</div></div>';
 };
@@ -689,6 +1151,7 @@ const render = (): void => {
     renderTopbar() +
     renderTabs() +
     renderSteps(tab) +
+    renderWizard() +
     renderBanners(tab, data) +
     body +
     '<div class="footer-note"><span>工作流面板 · 评论回写通过本地服务的 Gitee 适配器完成</span><span>manifest: gitee-tracker / workflow</span></div>' +
@@ -710,6 +1173,50 @@ const bindEvents = (): void => {
       });
     } else if (action === 'refresh') {
       element.addEventListener('click', () => { void loadTab(state.active, true); });
+    } else if (action === 'open-setup') {
+      element.addEventListener('click', () => { openWizard(); });
+    } else if (action === 'wizard-skip') {
+      element.addEventListener('click', () => { skipWizard(); });
+    } else if (action === 'wizard-cancel') {
+      element.addEventListener('click', () => {
+        state.wizard = initialWizard();
+        render();
+      });
+    } else if (action === 'wizard-verify') {
+      element.addEventListener('click', () => { void verifyWizard(); });
+    } else if (action === 'wizard-save') {
+      element.addEventListener('click', () => { void saveWizard(); });
+    } else if (action === 'wizard-clear') {
+      element.addEventListener('click', () => { void clearWizardConfig(); });
+    } else if (action === 'wizard-back') {
+      element.addEventListener('click', () => {
+        state.wizard = { ...state.wizard, step: 'token', error: '' };
+        render();
+      });
+    } else if (action === 'wizard-change-token') {
+      element.addEventListener('click', () => {
+        state.wizard = { ...state.wizard, changeToken: true, error: '' };
+        render();
+        root.querySelector<HTMLInputElement>('#wizard-token')?.focus();
+      });
+    } else if (action === 'wizard-select-all') {
+      element.addEventListener('click', () => {
+        const merged = [...state.wizard.selected];
+        const seen = new Set(merged.map((name) => name.toLowerCase()));
+        for (const repo of wizardVisibleRepos()) {
+          const key = repo.fullName.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          merged.push(repo.fullName);
+        }
+        state.wizard = { ...state.wizard, selected: merged };
+        render();
+      });
+    } else if (action === 'wizard-clear-selection') {
+      element.addEventListener('click', () => {
+        state.wizard = { ...state.wizard, selected: [] };
+        render();
+      });
     } else if (action === 'select-issue') {
       element.addEventListener('change', () => {
         const select = element as HTMLSelectElement;
@@ -763,6 +1270,29 @@ const bindEvents = (): void => {
       });
     }
   });
+  root.querySelectorAll<HTMLInputElement>('input[data-field="wizard-token"]').forEach((input) => {
+    input.addEventListener('input', () => {
+      state.wizard = { ...state.wizard, token: input.value };
+    });
+  });
+  root.querySelectorAll<HTMLInputElement>('input[data-field="wizard-search"]').forEach((input) => {
+    input.addEventListener('input', () => {
+      state.wizard = { ...state.wizard, search: input.value };
+      render();
+      const next = root.querySelector<HTMLInputElement>('#wizard-search');
+      if (next) {
+        next.focus();
+        next.setSelectionRange(next.value.length, next.value.length);
+      }
+    });
+  });
+  root.querySelectorAll<HTMLInputElement>('.repo-check').forEach((checkbox) => {
+    checkbox.addEventListener('change', () => {
+      const fullName = checkbox.dataset.repo;
+      if (fullName) toggleWizardRepo(fullName, checkbox.checked);
+      render();
+    });
+  });
   root.querySelectorAll<HTMLDetailsElement>('details[data-section]').forEach((details) => {
     details.addEventListener('toggle', () => {
       const key = details.dataset.section;
@@ -781,6 +1311,7 @@ const boot = (context: Parameters<typeof applyHostReady>[0] | null): void => {
   state.hasHost = context !== null;
   state.booted = true;
   render();
+  void loadSetup();
   void loadTab(state.active, true);
 };
 

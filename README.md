@@ -95,7 +95,7 @@ cd gitee-tracker && bun run build && bun test && bun run package
 cd gitee-scm && bun run build && bun run typecheck && bun test test/ && bun run package
 ```
 
-最近一次全量自测结果（`bash scripts/build-all.sh`）：`gitee-tracker` 42 pass / 0 fail / 190 expects（2 文件）；`gitee-scm` 38 pass / 0 fail / 126 expects（2 文件）；`tsc --noEmit` 无错误；两扩展打包与一致性检查通过。
+最近一次全量自测结果（`bash scripts/build-all.sh`）：`gitee-tracker` 51 pass / 0 fail / 280 expects（2 文件）；`gitee-scm` 38 pass / 0 fail / 126 expects（2 文件）；`tsc --noEmit` 无错误；两扩展打包与一致性检查通过。
 
 ### 安装扩展（Settings → Extensions，本地文件夹 + 批准权限）
 
@@ -108,22 +108,26 @@ cd gitee-scm && bun run build && bun run typecheck && bun test test/ && bun run 
    - 安装后可在扩展卡片的 **Review permissions** 再次复核；以后版本若申请更多能力，需要重新批准。
 3. 安装完成后确认扩展卡片为启用状态；`gitee-tracker` 会在侧栏/扩展栏出现 **Gitee Tracker** 图标（打开 Workflow 面板）。
 
-### 配置 Gitee PAT 与容器映射（Settings → Integrations）
+### 配置 Gitee PAT 与容器映射（面板向导 / Settings → Integrations）
 
-先在 Gitee 创建个人访问令牌：<https://gitee.com/profile/personal_access_tokens/new>，勾选 scopes：`projects`、`pull_requests`、`issues`、`notes`、`user_info`（见各扩展 manifest 的 token 声明）。然后在 **Settings → Integrations**：
+先在 Gitee 创建个人访问令牌：<https://gitee.com/profile/personal_access_tokens/new>，勾选 scopes：`projects`、`pull_requests`、`issues`、`notes`、`user_info`（见各扩展 manifest 的 token 声明）。
+
+**Workflow 面板配置（推荐，面板内向导）**：打开 Workflow 面板 → 在「连接 Gitee」卡片粘贴一次 Gitee 私人令牌（密码框，需要 `issues`、`notes`、`projects`、`user_info` 权限）→ 点「连接并读取仓库」验证令牌并读取该账号可见仓库 → 勾选要关注的仓库（可搜索、全选/清空；不选 = 自动使用账号下前 20 个仓库）→ 点「保存并开始」。令牌只保存到扩展自己的数据目录 `$OPENCHAMBER_SERVICE_DATA_DIR/workflow-config.json`（目录不存在会自动创建，文件权限 `0o600`，结构 `{ token, instance, repos }`），无需进设置页；保存后页头显示「已连接 <login> · <N 个仓库|自动>」与「配置」按钮，可随时修改令牌/仓库或「断开向导配置」。`/workflow/*` 路由优先使用这份向导配置（含 token、instance、repos），调用 Gitee 时直连配置的实例（15 s 超时）。
+
+**Settings → Integrations 配置（tracker / source-control，以及 Workflow 卡片回退）**：
 
 1. **Gitee Issues** 卡片（tracker 角色）：填写 **Server address** = `https://gitee.com`，**API token** 粘贴 PAT → 连接。主机以 `authorization: token <PAT>` 附加令牌，服务本身不接触令牌，只通过宿主出站代理调用 Gitee。连接后：
    - **项目映射**：`Default project` 指定默认本地项目；`Projects by group` 可按容器/分组映射到不同本地项目，决定 Source Board 里 `New session in worktree…` 的工作项落到哪个本地项目。
    - **Session comments**（可选）：打开后，新会话首次发送时登记一个工作项并评论，完成/失败沿用同一工作项；要求 OpenChamber 会话地址是公网可访问的 `http(s)` origin。
 2. **Gitee** 卡片（source-control 角色）：粘贴同一 PAT（服务端以 `Authorization: Bearer <PAT>` 调用 Gitee API v5）。默认实例 `https://gitee.com`，可添加企业版自定义实例。
-3. **Gitee** 集成卡片设置（Workflow 面板服务读取，`contributes.integration.settings`）：
-   - **Workflow panel Gitee access token**（secret）：Workflow 面板读写 Gitee 用的 PAT（scope 同上）；不填则面板停留在示例模式并提示配置；
+3. **Gitee** 集成卡片设置（Workflow 面板回退，`contributes.integration.settings`）：向导配置不存在时 `/workflow/*` 路由回退使用这里的字段；向导配置存在时 `enterprises` 仍沿用这里（或 `/user/enterprises` 回退）：
+   - **Workflow panel Gitee access token**（secret）：Workflow 面板读写 Gitee 用的 PAT（scope 同上）；不填且没有向导配置则面板停留在示例模式并提示配置；
    - **Gitee server address (optional, default https://gitee.com)**：Workflow 面板调用的 Gitee 实例地址；
    - **Repositories (owner/repo, comma or newline separated)**：Workflow 面板扫描的仓库容器（最多 20 个）；
    - **Enterprises (comma or newline separated)**：Workflow 面板扫描的企业容器（最多 5 个）；
    - 仓库/企业留空时，服务回退到当前令牌账号的 `GET /api/v5/user/repos`（首页、最多 20 个）与 `GET /api/v5/user/enterprises`。
 
-> 容器映射有两层：tracker 的 **Default project / Projects by group**（工作项 → 本地 OpenChamber 项目，作用于 Source Board / New worktree）；Workflow 面板的 **repos / enterprises**（面板扫描哪些 Gitee 容器）。两者独立配置。
+> 容器映射有两层：tracker 的 **Default project / Projects by group**（工作项 → 本地 OpenChamber 项目，作用于 Source Board / New worktree）；Workflow 面板的 **repos / enterprises**（面板扫描哪些 Gitee 容器，由面板向导或 Settings 回退决定）。两者独立配置。向导配置只影响 `/workflow/*` 与 Workflow 面板，不改变 tracker provider（`POST /tracker` 仍由宿主出站代理注入令牌并使用 Settings 卡片设置）。
 
 ### 启用工作流指令层
 
@@ -167,7 +171,7 @@ cd gitee-scm && bun run build && bun run typecheck && bun test test/ && bun run 
 1. **一个扩展一种角色**：`gitee-tracker` 只提供 `tracker` 角色（`service.provides = ["tracker"]`），`gitee-scm` 只提供 `source-control` 角色（`service.provides = ["source-control"]`）。宿主按角色分派能力，不要把两种角色的方法混进同一扩展，也不要声明不实现的角色。
 2. **工作项字符串编号走 tracker**：Gitee 的 Issue 编号是字符串（如 `I6MXG` / `I8UJ1K`），OpenChamber 的 source-control issue 模型要求整数编号，因此 `gitee-scm` **不声明** `issues` 能力（`presentation.urls.issue = []`，服务对 `listIssues` / `getIssue` / `issueComments` 返回 `501 UNSUPPORTED`）。所有工作项读写（列表、详情、状态、评论、父子、会话评论）走 `gitee-tracker`（`identifier: "short-code"`）。PR 编号是整数，走 `gitee-scm`。
 3. **PR 走 scm**：Pull Request 的浏览、评论、标签、评审人（testers）、开关、合并、创建/更新、diff、实时摘要只由 `gitee-scm` 负责；它不提供 reviews / review threads / CI / draft PR 能力。
-4. **令牌只在 OpenChamber**：tracker 与 scm 服务不直接联网，所有 Gitee 调用经宿主出站代理，PAT 由宿主附加；唯一例外是 Workflow 面板服务，它从 `contributes.integration.settings` 的 secret 字段读取 `token` 并直接调用配置的 Gitee 实例（15 s 超时），详见「已知限制与待验证项」。
+4. **令牌只在 OpenChamber / 扩展数据目录**：tracker 与 scm 服务不直接联网，所有 Gitee 调用经宿主出站代理，PAT 由宿主附加；唯一例外是 Workflow 面板服务，它优先读取面板向导写入扩展数据目录的 `$OPENCHAMBER_SERVICE_DATA_DIR/workflow-config.json`（权限 `0o600`，不通过任何接口返回令牌），没有向导配置时回退读取 `contributes.integration.settings` 的 secret 字段 `token`，并直接调用配置的 Gitee 实例（15 s 超时），详见「已知限制与待验证项」。
 5. **规则以 `AGENTS.md` 为准**：Workflow 面板、Source Board、命令模板都是入口或辅助视图，不替代 `AGENTS.md` 的门禁（分析先于编码、缺陷修复前确认、默认分支保护、PR 关联全部工作项）。面板分类是关键词启发式（需求/缺陷关键词，其余归任务），类型未知时仍应按 `AGENTS.md` 先问清楚。
 6. **不提交敏感信息**：令牌、密钥、个人邮箱不写进仓库、评论或日志。
 
@@ -180,7 +184,7 @@ cd gitee-scm && bun run build && bun run typecheck && bun test test/ && bun run 
   - tracker：仓库状态 `PATCH /api/v5/repos/{owner}/issues/{number}`（form 体 `repo=…&state=…`，swagger 状态枚举只列 `open`/`progressing`/`closed`，`rejected` 待确认）；企业状态 PATCH；评论创建。
   - scm：`PATCH /repos/{o}/{r}/pulls/{n}`（`state` 开关）、PR 评论 `PATCH`、`PUT /pulls/{n}/labels`（JSON 数组）、`POST`/`DELETE /pulls/{n}/testers`（逗号分隔字符串）、`PUT /pulls/{n}/merge`（`merge_method`/`squash`/`force_merge` 等）、`GET /pulls/{n}.diff`（失败时回退逐文件 patch 拼 diff）、`GET /contents/{path}?ref=`、`GET /pulls/option_testers`（404 回退 collaborators）。
   - 各扩展 README 的「Unverified」章节列有完整清单（`gitee-tracker/README.md`、`gitee-scm/README.md`），代码中相应位置标有 `TODO-verify`。
-- **Workflow 面板 token 与宿主打包模式**：服务从 integration settings 读取 `token` secret 并**直连** Gitee（不走 tracker 的宿主出站代理）；需在真实安装的 OpenChamber 中确认该 secret 被宿主保存/读取且打包模式允许访问所配置的实例。面板的 `serviceRequest` / `startSession`（新建 worktree 会话）仅对照 SDK 契约与独立无头 Chrome 验证，未在真实宿主完整点测。
+- **Workflow 面板 token 与宿主打包模式**：服务优先读取面板向导保存的 `$OPENCHAMBER_SERVICE_DATA_DIR/workflow-config.json`，没有时回退 integration settings 的 `token` secret，并**直连** Gitee（不走 tracker 的宿主出站代理）；需在真实安装的 OpenChamber 中确认宿主传入的扩展数据目录可写、文件权限为 `0o600`、settings secret 可读取，且打包模式允许访问所配置的实例。面板向导的 `serviceRequest` 配置流程与 `startSession`（新建 worktree 会话）仅对照 SDK 契约、服务集成测试与独立无头 Chrome 验证，未在真实宿主完整点测。向导配置的 token 未在真实 Gitee 上验证（全部测试基于 fake forge）。
 - **面板数据是辅助生成**：面板从 `/workflow/items` 读取真实事项标题/类型/状态/正文后，评估结论、任务拆分、排期甘特、七段 playbook 文案与缺陷复现卡由前端按事项字段确定性生成，**不是**代理完成代码分析后的结论；正式交付仍以代理按 `AGENTS.md` 回帖的评论为准。未配置 token 或独立打开时面板显示内置示例数据。
 - **会话自动评论**：仅在 OpenChamber 会话 origin 为公网 `http(s)` 时发送；服务端每个会话只记录一个工作项；实际自动评论文本为英文（`OpenChamber session started|completed|failed`），文档中的「开始/完成/失败」是行为描述。
 - **`issue_type` / `issue_state` 字符串**：不在 Gitee swagger 的 `Issue` schema 中，服务做了防御式读取（回退到 `*_detail`）；线上自定义类型与权限需按实际字段调整，fake forge 只证明流程与字段映射。`scheduled_time`（预估工时）单位按天假定。

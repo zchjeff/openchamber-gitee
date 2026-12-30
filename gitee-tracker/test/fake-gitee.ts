@@ -41,6 +41,16 @@ export type FakeRepo = {
   name: string;
   human_name: string;
   issues: FakeIssue[];
+  private?: boolean;
+  description?: string | null;
+  html_url?: string;
+};
+
+export type FakeRequestLog = {
+  method: string;
+  path: string;
+  query: string;
+  authorization: string;
 };
 
 export type FakeEnterprise = {
@@ -63,6 +73,8 @@ export type FakeGitee = {
     notesOf: (number: string) => FakeNote[];
     lastPatch: { path: string; body: Record<string, string> } | null;
     lastCommentPost: { path: string; body: string } | null;
+    /** Every request answered by the forge, including refused (401) ones. */
+    requests: FakeRequestLog[];
   };
   close: () => Promise<void>;
 };
@@ -114,7 +126,7 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
   const mona: FakeUser = { id: 1001, login: 'mona', name: 'Mona Gitee', avatar_url: 'https://gitee.com/assets/mona.png' };
   const kettle: FakeUser = { id: 1002, login: 'kettle', name: 'Octo Kettle', avatar_url: 'https://gitee.com/assets/kettle.png' };
 
-  const teaRepo: FakeRepo = { owner: 'octo', path: 'tea', name: 'tea', human_name: 'Tea Board', issues: [
+  const teaRepo: FakeRepo = { owner: 'octo', path: 'tea', name: 'tea', human_name: 'Tea Board', description: 'Tea timer firmware and recipes', issues: [
     {
       id: 101, number: 'I1T', state: 'open', issue_state: '待办的', issue_type: '任务',
       title: 'Steep timer loses a second each minute',
@@ -167,7 +179,7 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
     },
   ] };
 
-  const opsRepo: FakeRepo = { owner: 'octo', path: 'ops', name: 'ops', human_name: 'Operations', issues: [
+  const opsRepo: FakeRepo = { owner: 'octo', path: 'ops', name: 'ops', human_name: 'Operations', private: true, description: 'Operations runbooks', issues: [
     {
       id: 201, number: 'I1O', state: 'open', issue_state: '待办的', issue_type: '任务',
       title: 'Rotate the pantry keys', body: 'Quarterly rotation, one spare in the drawer.',
@@ -232,6 +244,7 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
   let nextNoteId = 2;
   let lastPatch: { path: string; body: Record<string, string> } | null = null;
   let lastCommentPost: { path: string; body: string } | null = null;
+  const requests: FakeRequestLog[] = [];
 
   const authed = (req: { headers: Record<string, string | string[] | undefined> }): boolean =>
     (req.headers.authorization ?? '') === `token ${token}`;
@@ -296,6 +309,12 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
       return;
     }
     const route = segments.slice(2).join('/');
+    requests.push({
+      method: req.method ?? 'GET',
+      path: `/${segments.join('/')}`,
+      query: url.search,
+      authorization: typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
+    });
 
     const handle = async (): Promise<void> => {
       // ---- account -------------------------------------------------------
@@ -321,7 +340,9 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
           full_name: `${repo.owner}/${repo.path}`,
           human_name: repo.human_name,
           namespace: { path: repo.owner },
-          private: false,
+          private: repo.private === true,
+          description: repo.description ?? '',
+          html_url: repo.html_url ?? `https://gitee.com/${repo.owner}/${repo.path}`,
         })));
         return;
       }
@@ -590,6 +611,7 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
       get lastPatch() { return lastPatch; },
       clearLastPatch: () => { lastPatch = null; },
       get lastCommentPost() { return lastCommentPost; },
+      requests,
     },
     close: () => new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve()))),
   };

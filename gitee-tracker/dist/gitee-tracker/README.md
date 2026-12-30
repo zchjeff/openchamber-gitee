@@ -54,11 +54,26 @@ when embedded) and three tabs:
   确认后在新 worktree 开会话修复）、「不可复现卡」（前置条件 / 步骤 / 预期 / 实际 / 观察点的
   复现步骤示例，「发送给测试（贴回缺陷）」把内容作为评论写回缺陷）。
 
-The panel reads issue lists through `GET /workflow/items?type=requirement|task|bug`
-and writes comments through `POST /workflow/comment` on its own service (via
-host `serviceRequest`). When the panel page is opened standalone (outside the
-host iframe) or no Gitee token is configured, it runs with built-in example
-data and shows a friendly setup hint.
+The panel reads issue lists through `GET /workflow/items?type=requirement|task|bug`,
+writes comments through `POST /workflow/comment`, and manages its own
+configuration through `GET /workflow/setup` and `POST /workflow/setup/{verify,save,clear}`
+on its own service (via host `serviceRequest`).
+
+**Configuration wizard (recommended).** Open the panel, paste a Gitee personal
+access token in the 「连接 Gitee」 card (password field, scopes `issues`, `notes`,
+`projects`, `user_info`), click 「连接并读取仓库」 to verify the token and list
+the account's repositories (up to 100 shown with search, select all/clear,
+private/public tag and description), tick the repositories to follow (none =
+automatic: the first 20 account repositories), and click 「保存并开始」. The
+configuration is written to `$OPENCHAMBER_SERVICE_DATA_DIR/workflow-config.json`
+as `{ token, instance, repos }` with mode `0o600`; the token stays in the
+extension data directory and is never returned by the setup routes. Once saved,
+the panel header shows 「已连接 <login> · <N 个仓库|自动>」 with a 「配置」 button
+(edit mode: change token, adjust repositories, or 「断开向导配置」 to delete the
+wizard file and fall back to settings). The Settings card remains a supported
+fallback. When the panel page is opened standalone (outside the host iframe)
+or no Gitee token is configured, it runs with built-in example data and offers
+「暂时跳过」 to keep viewing the demo.
 
 ## Install
 
@@ -86,43 +101,77 @@ with the `issues`, `notes`, `projects`, and `user_info` scopes and connect it
 on the extension's tracker card. The tracker sends it as
 `authorization: token <token>`; the instance is `https://gitee.com`.
 
-For the **Workflow panel**, the service reads the Gitee token from the
-extension's integration settings (`contributes.integration.settings`): open
-**Settings → Integrations → Gitee** and paste the same PAT into the secret
-field **Workflow panel Gitee access token**. The service calls Gitee directly
-with `authorization: token <token>` (15 s timeout) for `/workflow/items` and
-`/workflow/comment`. Without this secret the panel stays in example mode.
+For the **Workflow panel**, the recommended entry is the in-panel
+configuration wizard: open the Workflow panel, paste the token into 「连接
+Gitee」 (no need to visit Settings), verify and select repositories, then save.
+The service stores `{ token, instance, repos }` in
+`$OPENCHAMBER_SERVICE_DATA_DIR/workflow-config.json` (directory created if
+needed; file mode `0o600`). When this wizard config exists it takes priority for
+all `/workflow/*` routes (token, instance and repositories; `repos: []` means
+automatic fallback to the first 20 account repositories). Enterprises remain
+outside the wizard and keep using the Settings card's `enterprises` or
+`GET /api/v5/user/enterprises`.
+
+**Fallback:** open **Settings → Integrations → Gitee** and paste the same PAT
+into the secret field **Workflow panel Gitee access token** (and optionally
+server address, repositories, enterprises). This still works when no wizard
+config file exists. The service calls Gitee directly with
+`authorization: token <token>` (15 s timeout) for `/workflow/items` and
+`/workflow/comment`. Without either source the panel stays in example mode.
+The tracker role's `POST /tracker` provider always uses the host outbound
+settings/credentials and is not affected by the wizard config.
 
 The tracker manifest declares a user-supplied instance origin, so a
 self-hosted Gitee-compatible API v5 server can be used if its paths match.
 
-### Settings and containers
+### Fallback settings and containers
 
-The integration card declares these optional settings:
+The integration card declares these optional fallback settings (used when no
+wizard config file exists; `enterprises` also applies to wizard configs):
 
 - `token` — secret Gitee access token used by the Workflow panel service
 - `instance` — Gitee server address (default `https://gitee.com`; http/https)
 - `repos` — comma or newline separated `owner/repo` entries (up to 20)
 - `enterprises` — comma or newline separated enterprise paths (up to 5)
 
-If no repositories/enterprises settings are stored, the service serves the
-first page (up to 20) of `GET /api/v5/user/repos` and the enterprises from
-`GET /api/v5/user/enterprises` for the connected tracker token.
+If no repositories/enterprises are configured (neither wizard nor settings),
+the service serves the first page (up to 20) of `GET /api/v5/user/repos` and
+the enterprises from `GET /api/v5/user/enterprises` for the effective token.
+Wizard repository normalization trims entries, accepts only `owner/repo`
+matching the settings pattern, deduplicates case-insensitively, ignores invalid
+entries and caps the list at 20.
 
 ## Workflow service routes
 
-Both routes require the host's `Authorization: Bearer <service token>` and
-return JSON.
+All routes require the host's `Authorization: Bearer <service token>` and
+return JSON. Setup responses and error messages never include the token.
 
-- `GET /workflow/items?type=requirement|task|bug` — verifies the configured
-  token with `GET /api/v5/user`, scans configured containers up to 2 pages ×
-  50 issues each, filters by issue type, and answers
-  `{ok: true, configured, type, items, partial, message}`. Without a token it
-  answers `{ok: true, configured: false, items: [], message, hint}`.
+- `GET /workflow/items?type=requirement|task|bug` — verifies the effective
+  token (wizard first, Settings fallback) with `GET /api/v5/user`, scans the
+  effective containers up to 2 pages × 50 issues each, filters by issue type,
+  and answers `{ok: true, configured, type, items, partial, message}`. Without
+  a token it answers `{ok: true, configured: false, items: [], message, hint}`
+  guiding the user to the panel 「配置」 wizard (or the Settings fallback).
 - `POST /workflow/comment` with `{containerId, number, body}` or
   `{identifier, body}` — resolves the issue through the tracker adapter and
   posts the body as a Gitee comment; answers `{ok: true, comment: {id}, ...}`
   or a structured error (`NOT_CONFIGURED`, `NOT_FOUND`, `AUTH`, `EMPTY_COMMENT`).
+- `GET /workflow/setup` — answers
+  `{ok: true, configured, source: 'wizard'|'settings'|'none', login?, name?, instance, repos, autoRepos}`
+  without the token (login/name are fetched from `GET /api/v5/user` best-effort).
+- `POST /workflow/setup/verify` with `{token?, instance?}` — uses the stored
+  wizard token when `token` is omitted, calls `GET /api/v5/user` and
+  `GET /api/v5/user/repos?page=1&per_page=100`, and answers
+  `{ok: true, login, name?, instance, repos: [{fullName, private, htmlUrl?, description?}]}`;
+  invalid tokens answer 401 `{ok: false, code: 'AUTH', message}` and network /
+  upstream failures answer 502-style `GITEE_ERROR`.
+- `POST /workflow/setup/save` with `{token?, instance?, repos?}` — verifies the
+  token first (401 refuses without writing), normalizes repositories, writes
+  `$OPENCHAMBER_SERVICE_DATA_DIR/workflow-config.json` (mode `0o600`) and
+  answers `{ok: true, configured: true, source: 'wizard', login, instance, repos}`.
+- `POST /workflow/setup/clear` — deletes the wizard config file and answers
+  `{ok: true, configured, source: 'settings'|'none', repos, instance}` for the
+  Settings fallback state.
 
 ## Build & test
 
@@ -142,14 +191,18 @@ bun run package
 
 The integration tests spawn the built `service/main.js` exactly like the host
 does (`OPENCHAMBER_SERVICE_PORT`, `OPENCHAMBER_SERVICE_TOKEN`,
-`OPENCHAMBER_HOST_CALLBACK_URL`), stand up a fake Gitee v5 forge and an
-outbound proxy that mirrors the host contract, and cover auth, listing,
-filters, pagination cursor, issue details, children/parents, state updates,
-comments, container fallback, read-only handle refusal, and the workflow
-routes (item feeds, no-token/license states, token errors, repo and enterprise
-comment write-back, validation). The manifest test parses both `package.json`
-and the packaged `dist/gitee-tracker/package.json` with the reference SDK
-parser at host version `2.8.2`.
+`OPENCHAMBER_HOST_CALLBACK_URL`, `OPENCHAMBER_SERVICE_DATA_DIR` pointing at a
+temporary directory), stand up a fake Gitee v5 forge and an outbound proxy that
+mirrors the host contract, and cover auth, listing, filters, pagination cursor,
+issue details, children/parents, state updates, comments, container fallback,
+read-only handle refusal, the workflow routes (item feeds, no-token/license
+states, token errors, repo and enterprise comment write-back, validation) and
+the setup wizard (three setup states without token leaks, verify valid/401,
+save file mode `0o600` and repo normalization, stored-token reuse, refusal to
+write on invalid token, clear fallback, wizard priority over Settings and that
+the tracker provider still follows Settings). The manifest test parses both
+`package.json` and the packaged `dist/gitee-tracker/package.json` with the
+reference SDK parser at host version `2.8.2`.
 
 ## Unverified against production Gitee
 
@@ -179,12 +232,16 @@ real account:
   swagger `Issue` schema but are read defensively (falling back to the
   `*_detail` objects). Workflow type categorization (`需求`/`任务`/`缺陷`) is a
   keyword heuristic over those strings.
-- **Workflow panel token**: the service reads the `token` secret from the
-  extension integration settings and calls Gitee directly (not via the host
-  outbound tracker proxy); confirm the setting is preserved/read by the host
-  and that direct access to the configured `instance` is allowed in packaged
-  mode. The integration's `token` declaration (raw scheme) is separate from
-  this secret setting and is not used by the workflow routes.
+- **Workflow panel token**: the service reads the token from the wizard file
+  `$OPENCHAMBER_SERVICE_DATA_DIR/workflow-config.json` first, then falls back
+  to the `token` secret from the extension integration settings, and calls
+  Gitee directly (not via the host outbound tracker proxy); confirm that
+  direct access to the configured `instance` is allowed in packaged mode and
+  that the host-provided `OPENCHAMBER_SERVICE_DATA_DIR` is writable by the
+  service. The integration's `token` declaration (raw scheme) is separate from
+  this secret setting and is not used by the workflow routes. The wizard file
+  is stored with mode `0o600`; verify host backup/permission behavior in a real
+  install.
 - **Workflow comment write-back** posts through the same repository /
   enterprise comment paths as the tracker `comments.create` call, so the
   enterprise caveat above applies. The panel's `startSession` new-worktree
