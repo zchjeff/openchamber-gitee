@@ -868,6 +868,55 @@ const toggleWizardRepo = (fullName: string, checked: boolean): void => {
   }
 };
 
+type ChildCreateResult = { number?: string; title?: string; url?: string };
+type ChildCreateFailure = { title?: string; message?: string };
+
+const createChildren = async (tab: TabKey, item: WorkflowItem): Promise<void> => {
+  const plan = requirementPlan(item);
+  const children = plan.tasks.map((task) => ({
+    title: task.title,
+    body: '由需求 ' + item.number + '「' + item.title + '」自动创建的子任务 ' + task.code + '，预估 ' + task.days + ' 人日。',
+  }));
+  if (!state.hasHost) {
+    setFeedback(tab, { tone: 'warn', title: '独立预览：将创建 ' + children.length + ' 个子任务', text: children.map((c) => '- ' + c.title).join('\n') });
+    toast('info', '独立预览：子任务清单已生成，打开 OpenChamber 后可创建。');
+    return;
+  }
+  try {
+    const response = await host.serviceRequest({
+      method: 'POST',
+      path: '/workflow/children',
+      body: JSON.stringify({ containerId: item.containerId, number: item.number, children }),
+    });
+    let body: Record<string, unknown> = {};
+    try { body = JSON.parse(response.body || '{}') as Record<string, unknown>; } catch { body = {}; }
+    if (response.status >= 400 || body.ok === false) {
+      const code = typeof body.code === 'string' ? body.code : '';
+      const notConfigured = code === 'NOT_CONFIGURED';
+      const message = typeof body.message === 'string' ? body.message : 'HTTP ' + response.status;
+      const hint = typeof body.hint === 'string' ? body.hint : SETUP_HINT;
+      setFeedback(tab, {
+        tone: code === 'CREATE_UNSUPPORTED' ? 'error' : 'warn',
+        title: notConfigured ? '尚未配置 Gitee 访问令牌' : '创建子任务失败',
+        text: message + (notConfigured || code === 'AUTH' ? '\n' + hint : ''),
+      });
+      toast('error', message);
+      return;
+    }
+    const created = Array.isArray(body.created) ? (body.created as ChildCreateResult[]) : [];
+    const failed = Array.isArray(body.failed) ? (body.failed as ChildCreateFailure[]) : [];
+    const lines = created.map((task) => '- ' + String(task.title ?? '') + '：' + String(task.number ?? '?') + (task.url ? ' ' + task.url : ''));
+    const text = planComment(item) +
+      '\n\n## 已创建子任务（parent_id → ' + item.number + '）\n' +
+      (lines.length ? lines.join('\n') : '（无）') +
+      (failed.length ? '\n\n未创建：' + failed.map((f) => String(f.title ?? '') + '（' + String(f.message ?? '') + '）').join('；') : '');
+    await postComment(tab, text, '已创建 ' + created.length + ' 个子任务并贴回 Gitee');
+  } catch (error) {
+    setFeedback(tab, { tone: 'error', title: '创建子任务失败', text: error instanceof Error ? error.message : String(error) });
+    toast('error', '创建子任务失败');
+  }
+};
+
 const postComment = async (tab: TabKey, text: string, successTitle: string): Promise<void> => {
   const item = selectedItem(tab);
   if (!item) return;
@@ -1191,7 +1240,7 @@ const renderRequirement = (tab: TabKey, item: WorkflowItem): string => {
     plan.tasks.map((task) => '<div class="task-row"><span class="task-code">' + esc(task.code) + '</span><span class="task-title">' + esc(task.title) + '</span><span class="task-days">' + task.days + ' 人日</span></div>').join('') +
     '<div class="actions">' +
     '<button class="btn primary" data-action="comment-req">以评论贴回 Gitee</button>' +
-    '<button class="btn ghost" disabled title="需要最小权限令牌，规划中">自动建子任务（需最小令牌 · 规划中）</button>' +
+    '<button class="btn ghost" data-action="create-children" title="用最小 issues 写权限令牌在 Gitee 建子任务（parent_id 关联）并贴回结果">自动建子任务（parent_id）</button>' +
     '</div></section>' +
     '</div>' +
     '<section class="card" aria-label="排期建议">' +
@@ -1366,6 +1415,11 @@ const bindEvents = (): void => {
       element.addEventListener('click', () => {
         const item = selectedItem('requirement');
         if (item) void postComment('requirement', planComment(item), '已以评论贴回 Gitee');
+      });
+    } else if (action === 'create-children') {
+      element.addEventListener('click', () => {
+        const item = selectedItem('requirement');
+        if (item) void createChildren('requirement', item);
       });
     } else if (action === 'comment-bug') {
       element.addEventListener('click', () => {

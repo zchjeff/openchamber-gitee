@@ -23,6 +23,19 @@ export interface TrackerAdapter {
   updateIssueState(number: string, stateId: string): Promise<GiteeIssue | null>;
   listComments(number: string): Promise<GiteeNote[]>;
   addComment(number: string, body: string): Promise<GiteeNote | null>;
+  /**
+   * Create a repo issue. Returns null when the container cannot create issues
+   * (enterprise work items have no create endpoint).
+   */
+  createIssue(input: CreateIssueInput): Promise<GiteeIssue | null>;
+}
+
+/** Fields for creating a child issue under an existing one (parent_id = parent issue id). */
+export interface CreateIssueInput {
+  title: string;
+  body: string;
+  parentId?: number | null;
+  issueType?: string;
 }
 
 export const COMMENT_PAGE_SIZE = 50;

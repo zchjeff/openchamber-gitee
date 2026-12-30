@@ -63,6 +63,18 @@ export class RepoAdapter implements TrackerAdapter {
       form: { body },
     }));
   }
+  /**
+   * Gitee creates an issue at the OWNER level: POST /repos/{owner}/issues with
+   * `repo` in the form body. `parent_id` links the new issue under a parent
+   * task; `issue_type` is an enterprise task type and is omitted when empty.
+   * TODO-verified against production (no real token yet).
+   */
+  createIssue(input: { title: string; body: string; parentId?: number | null; issueType?: string }): Promise<GiteeIssue | null> {
+    const form: Record<string, string> = { repo: this.repo, title: input.title, body: input.body };
+    if (typeof input.parentId === 'number' && input.parentId > 0) form.parent_id = String(input.parentId);
+    if (input.issueType) form.issue_type = input.issueType;
+    return orNull(giteeApi<GiteeIssue>(this.call, 'POST', `/api/v5/repos/${seg(this.owner)}/issues`, { form }));
+  }
 }
 
 /** Load a repo's display name; null when the repo does not answer. */

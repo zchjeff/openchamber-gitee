@@ -20,11 +20,13 @@ describe('workflow panel design alignment', () => {
     const source = await Bun.file(path.join(panelDir, 'main.ts')).text();
     for (const text of [
       '评估结论 · ', '对照仓库现有代码', '影响范围', '可复用', '风险', '依赖',
-      '回写：评论贴回 Gitee', '以评论贴回 Gitee', '自动建子任务（需最小令牌 · 规划中）',
+      '回写：评论贴回 Gitee', '以评论贴回 Gitee', '自动建子任务（parent_id）',
+      'create-children', '/workflow/children', '已创建',
       'req-grid', 'formatMonthDay', '项任务 · 总人日',
     ]) {
       expect(source).toContain(text);
     }
+    expect(source).not.toContain('需最小令牌 · 规划中');
     const html = await Bun.file(path.join(panelDir, 'index.html')).text();
     expect(html).toContain('.req-grid');
   });

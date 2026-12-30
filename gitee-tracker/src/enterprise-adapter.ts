@@ -69,6 +69,10 @@ export class EnterpriseAdapter implements TrackerAdapter {
       form: { body },
     }));
   }
+  /** The enterprise API has no issue-create endpoint: child tasks are created in repo containers only. */
+  createIssue(): Promise<GiteeIssue | null> {
+    return Promise.resolve(null);
+  }
 }
 
 /** Load an enterprise's display name; null when it does not answer. */

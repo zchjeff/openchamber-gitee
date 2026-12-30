@@ -423,6 +423,9 @@ class EnterpriseAdapter {
       form: { body }
     }));
   }
+  createIssue() {
+    return Promise.resolve(null);
+  }
 }
 var fetchEnterprise = async (call, enterprise) => orNull(giteeApi(call, "GET", `/api/v5/enterprises/${seg(enterprise)}`));
 
@@ -585,6 +588,14 @@ class RepoAdapter {
       form: { body }
     }));
   }
+  createIssue(input) {
+    const form = { repo: this.repo, title: input.title, body: input.body };
+    if (typeof input.parentId === "number" && input.parentId > 0)
+      form.parent_id = String(input.parentId);
+    if (input.issueType)
+      form.issue_type = input.issueType;
+    return orNull(giteeApi(this.call, "POST", `/api/v5/repos/${seg(this.owner)}/issues`, { form }));
+  }
 }
 var fetchRepoProject = async (call, owner, repo) => orNull(giteeApi(call, "GET", `/api/v5/repos/${seg(owner)}/${seg(repo)}`));
 
@@ -659,6 +670,9 @@ var GITEE_PER_PAGE = 50;
 var WORKFLOW_PAGE_BUDGET = 2;
 var WORKFLOW_ITEMS_MAX = 40;
 var WORKFLOW_COMMENT_MAX = 60000;
+var WORKFLOW_CHILDREN_MAX = 20;
+var WORKFLOW_CHILD_TITLE_MAX = 200;
+var WORKFLOW_CHILD_BODY_MAX = 20000;
 var port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var serviceToken = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
 if (!port || !serviceToken) {
@@ -1009,6 +1023,112 @@ var workflowComment = async (rawBody) => {
       comment: { id: String(note.id) },
       containerId: resolved.adapter.container.id,
       number: resolved.issue.number
+    }
+  };
+};
+var parseChildInputs = (value) => {
+  if (!Array.isArray(value) || value.length === 0) {
+    return { error: { status: 400, body: { ok: false, code: "EMPTY_CHILDREN", message: "children 必须是非空数组。" } } };
+  }
+  if (value.length > WORKFLOW_CHILDREN_MAX) {
+    return { error: { status: 400, body: { ok: false, code: "CHILDREN_TOO_MANY", message: `一次最多创建 ${WORKFLOW_CHILDREN_MAX} 个子任务。` } } };
+  }
+  const children = [];
+  for (const raw of value) {
+    const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const title = typeof record.title === "string" ? record.title.trim() : "";
+    if (!title) {
+      return { error: { status: 400, body: { ok: false, code: "CHILD_TITLE_EMPTY", message: "子任务标题不能为空。" } } };
+    }
+    if (title.length > WORKFLOW_CHILD_TITLE_MAX) {
+      return { error: { status: 400, body: { ok: false, code: "CHILD_TITLE_TOO_LONG", message: `子任务标题不能超过 ${WORKFLOW_CHILD_TITLE_MAX} 字符。` } } };
+    }
+    const body = typeof record.body === "string" ? record.body.trim() : "";
+    if (body.length > WORKFLOW_CHILD_BODY_MAX) {
+      return { error: { status: 400, body: { ok: false, code: "CHILD_BODY_TOO_LONG", message: "子任务描述过长。" } } };
+    }
+    const rawType = typeof record.issue_type === "string" ? record.issue_type : typeof record.issueType === "string" ? record.issueType : "";
+    const issueType = rawType.trim();
+    children.push({ title, body, ...issueType ? { issueType } : {} });
+  }
+  return { children };
+};
+var workflowChildren = async (rawBody) => {
+  let input;
+  try {
+    input = JSON.parse(rawBody || "{}");
+  } catch {
+    return { status: 400, body: { ok: false, code: "BAD_JSON", message: "The children request is not JSON." } };
+  }
+  const parsed = parseChildInputs(input.children);
+  if (parsed.error)
+    return parsed.error;
+  const children = parsed.children ?? [];
+  const ready = await workflowGitee();
+  if (!ready.configured) {
+    return { status: 200, body: { ok: false, code: "NOT_CONFIGURED", message: ready.message, hint: ready.hint } };
+  }
+  const adapters = await loadAdapters({ instance: ready.call.instance, account: null, request: ready.call.request }, { repos: ready.repos, enterprises: ready.enterprises });
+  let resolved = null;
+  if (typeof input.containerId === "string" && typeof input.number === "string" && input.number.trim()) {
+    const adapter = adapters.find((candidate) => candidate.container.id === input.containerId);
+    if (adapter) {
+      const issue = await adapter.getIssue(input.number.trim());
+      if (issue)
+        resolved = { adapter, issue };
+    }
+  } else if (typeof input.identifier === "string" && input.identifier.trim()) {
+    resolved = await resolveIssue(adapters, input.identifier.trim());
+  } else {
+    return { status: 400, body: { ok: false, code: "MISSING_ISSUE", message: "需要 containerId + number 或 identifier。" } };
+  }
+  if (!resolved) {
+    return { status: 404, body: { ok: false, code: "NOT_FOUND", message: "找不到对应的 Gitee 事项。" } };
+  }
+  const parent = resolved;
+  if (parent.adapter.container.id.startsWith("ent:")) {
+    return {
+      status: 400,
+      body: { ok: false, code: "CREATE_UNSUPPORTED", message: "企业工作项没有创建接口，只能在仓库容器下创建子任务。" }
+    };
+  }
+  const requestedType = typeof input.issueType === "string" ? input.issueType.trim() : "";
+  const defaultType = requestedType || (parent.issue.issue_type ? "任务" : undefined);
+  const created = [];
+  const failed = [];
+  for (const child of children) {
+    try {
+      const issue = await parent.adapter.createIssue({
+        title: child.title,
+        body: child.body,
+        parentId: parent.issue.id,
+        issueType: child.issueType ?? defaultType
+      });
+      if (!issue) {
+        failed.push({ title: child.title, message: "Gitee 没有返回新事项。" });
+        continue;
+      }
+      created.push({
+        id: issue.id,
+        number: issue.number,
+        title: issue.title || child.title,
+        ...issue.html_url ? { url: issue.html_url } : {}
+      });
+    } catch (error) {
+      failed.push({ title: child.title, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (created.length === 0) {
+    return { status: 502, body: { ok: false, code: "CREATE_FAILED", message: failed[0]?.message ?? "创建子任务失败。", failed } };
+  }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      partial: failed.length > 0,
+      created,
+      failed,
+      parent: { containerId: parent.adapter.container.id, number: parent.issue.number, id: parent.issue.id }
     }
   };
 };
@@ -1476,6 +1596,17 @@ var server = http.createServer((req, res) => {
       return;
     }
     readBody(req).then(workflowComment).then(({ status, body }) => send(res, status, body)).catch((error) => {
+      const failure = workflowFailure(error);
+      send(res, failure.status, failure.body);
+    });
+    return;
+  }
+  if (url.pathname === "/workflow/children") {
+    if (req.method !== "POST") {
+      send(res, 405, { ok: false, code: "METHOD_NOT_ALLOWED", message: "Use POST for /workflow/children." });
+      return;
+    }
+    readBody(req).then(workflowChildren).then(({ status, body }) => send(res, status, body)).catch((error) => {
       const failure = workflowFailure(error);
       send(res, failure.status, failure.body);
     });

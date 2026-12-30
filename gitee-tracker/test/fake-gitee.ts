@@ -73,6 +73,7 @@ export type FakeGitee = {
     notesOf: (number: string) => FakeNote[];
     lastPatch: { path: string; body: Record<string, string> } | null;
     lastCommentPost: { path: string; body: string } | null;
+    lastIssueCreate: { path: string; body: Record<string, string> } | null;
     /** Every request answered by the forge, including refused (401) ones. */
     requests: FakeRequestLog[];
   };
@@ -244,6 +245,8 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
   let nextNoteId = 2;
   let lastPatch: { path: string; body: Record<string, string> } | null = null;
   let lastCommentPost: { path: string; body: string } | null = null;
+  let nextIssueId = 9000;
+  let lastIssueCreate: { path: string; body: Record<string, string> } | null = null;
   const requests: FakeRequestLog[] = [];
 
   const authed = (req: { headers: Record<string, string | string[] | undefined> }): boolean =>
@@ -504,6 +507,56 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
         return;
       }
 
+      // ---- owner-level issue create (POST /repos/{owner}/issues, `repo` in form) ----
+      const createMatch = route.match(/^repos\/([^/]+)\/issues$/);
+      if (createMatch && req.method === 'POST') {
+        if (!authed(req)) {
+          respond(401, { message: '401 Unauthorized' });
+          return;
+        }
+        const body = parseBody(await readBody());
+        lastIssueCreate = { path: url.pathname, body };
+        const repo = repos.find((candidate) => candidate.owner === createMatch[1] && candidate.path === body.repo);
+        if (!repo || !body.title) {
+          respond(404, { message: 'Not Found' });
+          return;
+        }
+        const parent = body.parent_id
+          ? repo.issues.find((candidate) => candidate.id === Number(body.parent_id) || candidate.number === body.parent_id)
+          : undefined;
+        nextIssueId += 1;
+        const issue: FakeIssue = {
+          id: nextIssueId,
+          number: `I${nextIssueId}N`,
+          state: 'open',
+          issue_state: '待办的',
+          issue_type: body.issue_type || '任务',
+          title: body.title,
+          body: body.body ?? '',
+          user: mona,
+          assignee: null,
+          labels: [],
+          created_at: '2026-11-20T12:00:00+08:00',
+          updated_at: '2026-11-20T12:00:00+08:00',
+          plan_started_at: null,
+          deadline: null,
+          scheduled_time: null,
+          priority: 0,
+          parent_id: parent ? parent.id : (body.parent_id ? Number(body.parent_id) : null),
+          depth: parent ? parent.depth + 1 : 0,
+          notes: [],
+        };
+        repo.issues.push(issue);
+        respond(201, issueJson(issue, {
+          namespace: { path: repo.owner },
+          path: repo.path,
+          name: repo.name,
+          full_name: `${repo.owner}/${repo.path}`,
+          human_name: repo.human_name,
+          html_url: `https://gitee.com/${repo.owner}/${repo.path}`,
+        }));
+        return;
+      }
       // ---- owner-level issue update (PATCH /repos/{owner}/issues/{number}) ----
       const patchMatch = route.match(/^repos\/([^/]+)\/issues\/([^/]+)$/);
       if (patchMatch && req.method === 'PATCH') {
@@ -611,6 +664,7 @@ export const startFakeGitee = async (options: { token: string }): Promise<FakeGi
       get lastPatch() { return lastPatch; },
       clearLastPatch: () => { lastPatch = null; },
       get lastCommentPost() { return lastCommentPost; },
+      get lastIssueCreate() { return lastIssueCreate; },
       requests,
     },
     close: () => new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve()))),

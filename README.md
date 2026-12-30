@@ -159,7 +159,7 @@ cd team-studio && bun run build && bun test test/ && bun run package
 - **入口**：Source Board（Issues and PRs）Tracker 列表选中需求 → `New session in worktree…`；或 Workflow 面板 **A 需求** 页签；或 `/gitee-requirement <编号>`。
 - **步骤**：① 对照现有代码评估（影响范围 / 可复用 / 风险 / 依赖）→ ② 任务拆分（子任务表，单任务 ≤3 人日，写前置依赖编号）→ ③ 排期建议（执行顺序、日期区间、总人日与假设）→ ④ 把三部分作为**一条评论**贴回原需求（Workflow 面板点「以评论贴回 Gitee」，或代理按 `AGENTS.md` 模板回帖），不改需求正文、不擅自改状态。
 - **门禁**：只分析不写代码；等用户确认排期后，才从需求用 `New Worktree` 发起实现（见「任务」与分支约定）。
-- **v1 拆分**：tracker 没有创建 Issue 的接口，子任务只作为评论清单存在；面板中「自动建子任务（需最小令牌 · 规划中）」为禁用占位。二期用最小 `issues` 权限令牌自动创建父子任务（`parent_id`）。
+- **子任务创建（需最小 `issues` 写权限令牌）**：拆分后点面板「自动建子任务（parent_id）」，服务路由 `POST /workflow/children` 在原需求下逐个创建子任务（`parent_id` 关联父级，`issue_type` 默认沿用「任务」）并把创建结果拼进评论贴回；企业工作项没有创建接口（`CREATE_UNSUPPORTED`），子任务只作为评论清单存在。与真实 Gitee 的创建行为待令牌实测（见「已知限制」）。
 
 ### 任务（`issue_type` 前缀「任务」）
 
@@ -219,7 +219,7 @@ cd team-studio && bun run build && bun test test/ && bun run package
 
 ### v1 能力边界
 
-- **v1 拆分 = 评论贴回，二期自动建子任务**：OpenChamber tracker 扩展契约的写方法只有 `items.updateState` 与 `comments.create`，**无法从 OpenChamber 创建 Gitee Issue/子任务**。因此需求评估/拆分/排期作为一条评论贴回原需求（面板「以评论贴回 Gitee」或代理回帖），任务七段报告/合并结果等需在 Gitee 网页评论区或由代理回帖；二期使用最小 `issues` 权限令牌自动创建父子任务（`parent_id`），届时同步更新 `workflow/README.md`、`workflow/AGENTS.md` 与面板占位按钮。
+- **子任务创建走自有 service 路由**：OpenChamber tracker 扩展契约的写方法只有 `items.updateState` 与 `comments.create`，**宿主契约本身不提供创建 Issue**；子任务创建由 gitee-tracker 自己的服务路由 `POST /workflow/children` 调 Gitee `POST /api/v5/repos/{owner}/issues`（form：`repo`、`title`、`body`、`parent_id`，父需求有 `issue_type` 时带 `issue_type: 任务`）实现，需要带最小 `issues` 写权限的令牌；**企业工作项（`ent:` 容器）没有创建接口**，只作为评论清单贴回。无真实令牌，Gitee 创建行为（尤其 `parent_id`/`issue_type`）标注为未验证。需求评估/拆分/排期仍作为一条评论贴回原需求（面板「以评论贴回 Gitee」或代理回帖）；任务七段报告、合并结果等需在 Gitee 网页评论区或由代理回帖。
 - 会话自动评论一个会话只覆盖一个工作项；多工作项需手动补齐。
 - `gitee-scm` 不支持 issues / reviews / CI / draft PR（原因见 `gitee-scm/README.md`）；Gitee issues 由 tracker 承担。
 - `gitee-tracker` 的 `capabilities.fields` 依赖参考 checkout（2.8.2 之后提交）的 tracker fields 支持；公开 npm 的 `@openchamber/sdk@2.8.2` 尚无该能力，需在公开发布的宿主上复核 manifest 能否安装。

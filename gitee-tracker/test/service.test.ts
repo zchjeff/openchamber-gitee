@@ -763,6 +763,71 @@ test('POST /workflow/comment validates input and unknown issues', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Workflow children creation (/workflow/children) — POST /repos/{owner}/issues with parent_id
+test('POST /workflow/children creates child tasks with parent_id under a requirement', async () => {
+  await withWorkflowSettings(async () => {
+    const { status, json } = await serviceJson('POST', '/workflow/children', {
+      containerId: 'repo:octo/tea',
+      number: 'I3T',
+      children: [
+        { title: '导出 CSV', body: '子任务 1：导出 CSV' },
+        { title: '列表分页', body: '子任务 2：列表分页' },
+      ],
+    });
+    expect(status).toBe(200);
+    expect(json.ok).toBe(true);
+    expect(json.partial).toBe(false);
+    expect(json.failed).toEqual([]);
+    expect(json.parent).toEqual({ containerId: 'repo:octo/tea', number: 'I3T', id: 103 });
+    expect(json.created).toHaveLength(2);
+    expect(json.created[0]).toMatchObject({ title: '导出 CSV', url: 'https://gitee.com/octo/tea/issues/I9001N' });
+    expect(forge.state.lastIssueCreate?.path).toBe('/api/v5/repos/octo/issues');
+    expect(forge.state.lastIssueCreate?.body).toMatchObject({ repo: 'tea', title: '列表分页', parent_id: '103', issue_type: '任务' });
+    const first = forge.state.findIssue('I9001N');
+    expect(first).toMatchObject({ parent_id: 103, depth: 2, issue_type: '任务', title: '导出 CSV' });
+    expect(forge.state.findIssue('I9002N')?.parent_id).toBe(103);
+    const tea = forge.state.repos.find((repo) => repo.owner === 'octo' && repo.path === 'tea');
+    if (tea) tea.issues = tea.issues.filter((issue) => !['I9001N', 'I9002N'].includes(issue.number));
+  });
+});
+test('POST /workflow/children validates input, unknown issues and enterprise containers', async () => {
+  await withWorkflowSettings(async () => {
+    const empty = await serviceJson('POST', '/workflow/children', { containerId: 'repo:octo/tea', number: 'I3T', children: [] });
+    expect(empty.status).toBe(400);
+    expect(empty.json.code).toBe('EMPTY_CHILDREN');
+    const noTitle = await serviceJson('POST', '/workflow/children', { containerId: 'repo:octo/tea', number: 'I3T', children: [{ title: '  ' }] });
+    expect(noTitle.status).toBe(400);
+    expect(noTitle.json.code).toBe('CHILD_TITLE_EMPTY');
+    const tooMany = await serviceJson('POST', '/workflow/children', {
+      containerId: 'repo:octo/tea',
+      number: 'I3T',
+      children: Array.from({ length: 21 }, (_, index) => ({ title: `子任务 ${index + 1}` })),
+    });
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.json.code).toBe('CHILDREN_TOO_MANY');
+    const missing = await serviceJson('POST', '/workflow/children', { containerId: 'repo:octo/tea', number: 'I9Z', children: [{ title: 'x' }] });
+    expect(missing.status).toBe(404);
+    expect(missing.json.code).toBe('NOT_FOUND');
+    const enterprise = await serviceJson('POST', '/workflow/children', { containerId: 'ent:acme', number: 'I1E', children: [{ title: 'x' }] });
+    expect(enterprise.status).toBe(400);
+    expect(enterprise.json.code).toBe('CREATE_UNSUPPORTED');
+    const wrongMethod = await serviceJson('GET', '/workflow/children');
+    expect(wrongMethod.status).toBe(405);
+  });
+});
+test('POST /workflow/children reports NOT_CONFIGURED when no token is set', async () => {
+  const previous = storedSettings;
+  storedSettings = { ...previous, token: '', instance: forge.origin };
+  try {
+    const { status, json } = await serviceJson('POST', '/workflow/children', { containerId: 'repo:octo/tea', number: 'I3T', children: [{ title: 'x' }] });
+    expect(status).toBe(200);
+    expect(json.ok).toBe(false);
+    expect(json.code).toBe('NOT_CONFIGURED');
+  } finally {
+    storedSettings = previous;
+  }
+});
+// ---------------------------------------------------------------------------
 // Workflow panel setup wizard
 
 test('GET /workflow/setup reports none, settings and wizard states without leaking tokens', async () => {
