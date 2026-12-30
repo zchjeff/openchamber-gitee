@@ -67,14 +67,14 @@ expect(trackerSrc.openchamber.contributes.tracker.identifier === 'short-code', '
 expect(!('issues' in scmSrc.openchamber.contributes.sourceControl.capabilities), 'scm capabilities omit issues (string issue numbers handled by tracker)');
 
 // Workflow docs and command templates.
-for (const f of ['workflow/AGENTS.md', 'workflow/README.md', 'workflow/commands/gitee-requirement.md', 'workflow/commands/gitee-task.md', 'workflow/commands/gitee-bug.md']) {
+for (const f of ['workflow/AGENTS.md', 'workflow/README.md', 'workflow/commands/gitee-requirement.md', 'workflow/commands/gitee-task.md', 'workflow/commands/gitee-bug.md', 'workflow/commands/gitee-review.md', 'workflow/commands/gitee-test.md', 'workflow/commands/gitee-deploy.md']) {
   expect(fs.existsSync(path.join(root, f)), 'workflow file exists: ' + f);
 }
 const wfReadme = read('workflow/README.md');
 expect(!/不提供扩展面板页|没有\s*`?entry`?/.test(wfReadme), 'workflow README reflects the delivered Workflow panel (no stale "no panel" claim)');
 expect(wfReadme.includes('Workflow 面板') && wfReadme.includes('panel/index.html') && wfReadme.includes('workflow/comment'), 'workflow README describes the Workflow panel routes/entry');
 const agents = read('workflow/AGENTS.md');
-for (const marker of ['以 `需求` 开头', '以 `任务` 开头', '以 `缺陷` 开头', 'closes I8', 'parent_id', 'New Worktree']) {
+for (const marker of ['以 `需求` 开头', '以 `任务` 开头', '以 `缺陷` 开头', 'closes I8', 'parent_id', 'New Worktree', '本次降级', '.ocgi/team.yaml', 'team/orchestrator']) {
   expect(agents.includes(marker), 'AGENTS.md marker: ' + marker);
 }
 

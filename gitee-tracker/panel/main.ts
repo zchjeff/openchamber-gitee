@@ -414,6 +414,8 @@ const playbookSections = (item: WorkflowItem): { title: string; bullets: string[
 const playbookPrompt = (item: WorkflowItem, branch: string): string => {
   const sections = playbookSections(item);
   return [
+    '你是主理人 team/orchestrator（不是则先说明并提示切换 agent）。开工先读仓库 AGENTS.md；若存在 .ocgi/team.yaml 则做 roster 校验，按 flows 分派子 bot，缺员按兜底策略执行并在首行标注「本次降级：缺 <role> → <fallback>」。',
+    '',
     '请按下面的 playbook 实现并验证 Gitee 事项 ' + item.number + '：' + item.title,
     '事项链接：' + item.url,
     '建议分支：' + branch,

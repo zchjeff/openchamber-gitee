@@ -20,7 +20,23 @@
 
 ---
 
+## 主理人团队（`.ocgi/team.yaml`）
+仓库存在 `.ocgi/team.yaml`（ocgi 团队约定层，由 Bot Studio 面板维护）时，会话入口是主理人 `team/orchestrator`（primary agent），由它按名册分派子 bot（`team/<id>`）：
+- 开工先读 `.ocgi/team.yaml`，做 **roster 校验**：`.opencode/agents/team/<id>.md` 存在才是在岗；缺员按 `fallback_policy` 兜底，并在输出首行标注 `本次降级：缺 <role> → <fallback>`。
+- **运行时校验**：确认当前会话模型可用；角色声明的 `mcps`（`roles[].mcps`）已在 `~/.config/opencode/opencode.json` 的 `mcp.servers` 中配置且可调用。缺失不阻断分派：提示到 Settings → MCP 连接，并把依赖该 MCP 的结论标「未验证」。
+- **承办角色**（与 `flows` 一一对应）：
+  | 流程 | 承办角色 |
+  | --- | --- |
+  | 需求（`/gitee-requirement`） | 规划师 `team/planner`（评估 → 拆分 → 排期） |
+  | 任务（`/gitee-task`） | 架构师 `team/architect`（七段分析 + 任务图）→ 后端 `team/backend` / 前端 `team/frontend` → 测试 `team/tester` → 评审 `team/reviewer`（双轴评审 + 起草 PR，走 gitee-scm）→ 部署 `team/deployer`（按 `.ocgi/deploy.yaml`，gate 步骤先确认） |
+  | 缺陷（`/gitee-bug`） | 调查员 `team/investigator`（只定位不改码）→ 后端/前端修复 → 测试 `team/tester` 回归 → 评审 `team/reviewer` 发 PR |
+- 独立命令：测试 → `/gitee-test`（tester）、评审与 PR → `/gitee-review`（reviewer）、部署 → `/gitee-deploy`（deployer）。
+- 没有 `.ocgi/team.yaml` 时按本文件原有流程单会话完成，不受影响。
+
+---
+
 ## 1. 需求（`issue_type` 前缀「需求」）
+承办：`team/planner`；缺员兜底：主理人代跑（标注 `本次降级：缺 planner → orchestrator`）。
 
 按顺序完成三步，缺一不可；只做分析时也要给全三步。
 
@@ -90,6 +106,8 @@
 
 ## 2. 任务（`issue_type` 前缀「任务」）
 
+承办：`team/architect` 出七段分析与任务图，`team/backend` / `team/frontend` 实现，`team/tester` 验证，`team/reviewer` 评审并发 PR，`team/deployer` 部署。
+
 固定七段分析，顺序不变。某段确实不适用时写「不适用」并给一句理由，不能省略。
 
 1. **架构**：放在哪个模块/层，与现有边界的关系，是否需要新抽象。
@@ -107,6 +125,8 @@
 ## 3. 缺陷（`issue_type` 前缀「缺陷」）
 
 ### 3.1 先定位
+
+承办：`team/investigator`（只定位，不改码）；缺员兜底：主理人代跑。
 
 对照代码给出：根因、影响文件/函数、触发条件、修复面、可能回归的功能。没有定位结论就不要改代码。
 
@@ -181,4 +201,5 @@
 - [ ] PR 关联全部工作项，描述含 `closes <编号>`
 - [ ] 测试通过，命令与结果写进 PR/评论；未验证点已列出
 - [ ] 合并后各工作项状态已回写为「已完成」，并有合并链接评论
+- [ ] 有 `.ocgi/team.yaml` 时已做 roster 校验，缺员按兜底执行并标注 `本次降级：缺 <role> → <fallback>`；模型 / MCP 缺失的结论已标「未验证」；无该文件时写明未启用团队
 - [ ] 没有提交令牌、密钥、无关文件或调试残留

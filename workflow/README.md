@@ -10,6 +10,9 @@
 | `commands/gitee-requirement.md` | 可选：`/gitee-requirement <编号>`，需求评估 + 拆分 + 排期 |
 | `commands/gitee-task.md` | 可选：`/gitee-task <编号>`，任务七段分析 |
 | `commands/gitee-bug.md` | 可选：`/gitee-bug <编号>`，缺陷定位与复现分岔 |
+| `commands/gitee-review.md` | 可选：`/gitee-review <编号>`，由 `team/reviewer` 做双轴评审并起草 PR |
+| `commands/gitee-test.md` | 可选：`/gitee-test <编号>`，由 `team/tester` 做自动化测试与回归 |
+| `commands/gitee-deploy.md` | 可选：`/gitee-deploy <编号>`，由 `team/deployer` 按 `.ocgi/deploy.yaml` 部署 |
 
 ## 前置条件
 
@@ -29,7 +32,8 @@
    - 在 **Gitee** 集成卡片的「Workflow panel Gitee access token」填同一个人令牌，Workflow 面板才读取真实事项并可贴回评论；同卡片的 `repos` / `enterprises` 是面板扫描的容器列表（留空则回退到令牌账号下的仓库/企业）；
    - 给 tracker 配项目映射（Default project / Projects by group），工作项才会落到正确的本地项目。
 3. **开自动评论**：在 Gitee Issues（tracker）卡片打开 **Session comments**。新会话首次发送时登记工作项并评论「开始」，完成/失败沿用同一工作项；会话地址必须是公网可访问的 `http(s)` origin。
-4. **可选命令**：把 `commands/*.md` 复制到目标仓库的 `.opencode/commands/`，提交后即可在聊天里输入 `/gitee-requirement I8UJ1K`。也可在 `Settings → Commands` 里查看 OpenChamber 识别到的命令。
+4. **可选命令**：把 `commands/*.md` 复制到目标仓库的 `.opencode/commands/`，提交后即可在聊天里输入 `/gitee-requirement I8UJ1K`、`/gitee-test I8UJ1K`、`/gitee-review I8UJ1K`、`/gitee-deploy I8UJ1K`。也可在 `Settings → Commands` 里查看 OpenChamber 识别到的命令。
+5. **可选团队**：目标仓库有 `.ocgi/team.yaml` 与 `.opencode/agents/team/*.md` 时，主理人（`team/orchestrator`）按名册做 roster 校验并分派子 bot；缺员按兜底策略执行并标注 `本次降级：缺 <role> → <fallback>`。没有这些文件时三条流程照旧，只由当前会话的 agent 执行。`.ocgi/` 约定与 Bot Studio 面板（`team-studio` 扩展）见根 README「Bot Studio 面板」一节。
 
 ## 三条流程怎么触发
 
@@ -40,6 +44,22 @@
 | 缺陷 | `Source Board` 的 Tracker 列表选中缺陷 → `New session in worktree…`；或 Workflow 面板 C 缺陷页签（可复现卡确认后开会话修复 / 不可复现卡贴回复现步骤）；或 `/gitee-bug I8…` | 先定位；100% 可复现且范围明确 → 聊天确认后才修；否则产出复现步骤交测试 |
 
 也可以不建 worktree，先在普通会话里用 composer 的「Link {provider} Issue」引用选择器（provider 为 tracker 名称）选中工作项做分析；进入实现前必须按第 4 节建分支。
+
+### 三个独立环节命令（团队角色）
+
+| 命令 | 承办（缺员兜底） | 产出 |
+| --- | --- | --- |
+| `/gitee-test I8…` | `team/tester`（`backend` 兼任 tdd） | 测试命令与结果、回归范围，失败贴回工作项；只改 `test/**` 与 `docs/testing/**` |
+| `/gitee-review I8…` | `team/reviewer`（`oracle` + `code-review`） | 规格轴 + 标准轴评审结论、PR 标题/描述/`closes`；PR 与评审人走 gitee-scm；不改码 |
+| `/gitee-deploy I8…` | `team/deployer`（`wizard` 人工向导） | 按 `.ocgi/deploy.yaml` 的环境步骤执行；`gate: true` 步骤先确认；结果与未验证项贴回工作项 |
+
+命令模板里的角色名只在仓库存在 `.ocgi/team.yaml` 时生效；缺员时首行标注降级行，与 `AGENTS.md`「主理人团队」节一致。
+
+## 主理人团队与 Bot Studio
+
+- `.ocgi/team.yaml` 是约定层（名册、`flows`、`fallback_policy`、`conventions`），`.ocgi/deploy.yaml` 是部署约定，`.ocgi/templates/` 是角色模板；运行层的 `.opencode/agents/team/<id>.md` 由 OpenCode 热加载。主理人入口是 `team/orchestrator`。
+- `AGENTS.md`「主理人团队」节规定了开工必做（读约定 → 认工作项 → roster 校验 → 运行时校验模型/MCP → 开工卡片）、承办角色与降级行；DoD 含 roster 自检项。
+- `team-studio` 扩展（Bot Studio 面板）提供三页签：**团队**（在岗/缺员、从模板上线、流程映射）、**编辑**（表单改 bot 并写回模板、运行文件与 `team.yaml`）、**资源**（全局与项目 agents / skills / MCP）。它与 tracker/scm 不互调服务，只通过 `.ocgi/` 约定与 `AGENTS.md` 联动。
 
 ## 与可视化入口的关系
 
@@ -65,6 +85,7 @@
 4. 自动评论要求公网可达的会话 origin，本地/内网不发送。
 5. `issue_type` 可能是带后缀的标签：交付的 fake forge 用「需求（问题或诉求）」。`AGENTS.md` 已约定按前缀匹配；线上自定义类型与权限仍需按实际字段调整，fake forge 只证明流程与字段映射。
 6. 扩展的构建、安装包与 fake forge 细节见仓库根 README 及各扩展说明，不在本目录重复。
+7. 主理人与子 bot 的「运行时校验模型/MCP」靠会话中读取 `~/.config/opencode/opencode.json` 与 agent 列表完成，属于约定而非宿主强制；未配置 `.ocgi/team.yaml` 的项目不启用团队，只用原三条流程。
 
 ## 事实依据（OpenChamber 2.8.2）
 
@@ -91,7 +112,8 @@
 
 ```bash
 test -f workflow/AGENTS.md && test -f workflow/README.md
-grep -n "issue_type\|New Worktree\|closes \|Session comments\|parent_id" workflow/AGENTS.md
+ls workflow/commands/gitee-{requirement,task,bug,review,test,deploy}.md
+grep -n "issue_type\|New Worktree\|closes \|Session comments\|parent_id\|本次降级\|\.ocgi/team\.yaml\|team/orchestrator" workflow/AGENTS.md
 ```
 
 三处内容要同步修改：本 README 的「已知限制」、`AGENTS.md` 的流程、扩展实际能力。

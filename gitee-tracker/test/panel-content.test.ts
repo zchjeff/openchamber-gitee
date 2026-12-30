@@ -36,6 +36,10 @@ describe('workflow panel design alignment', () => {
       "title: '架构'", "title: 'API 设计'", "title: '前后端划分'", "title: '实现要点'",
       "title: '集成'", "title: '测试'", "title: '部署自动化'",
       '按 playbook 开工（New Worktree）',
+      // playbook prompt starts with the orchestrator instruction for .ocgi teams
+      '你是主理人 team/orchestrator',
+      '.ocgi/team.yaml',
+      '本次降级：缺 <role> → <fallback>',
     ]) {
       expect(source).toContain(text);
     }
