@@ -15,7 +15,9 @@
       ],
       "filesystem": [
         "~/.config/opencode",
-        "~/.config/opencode/**"
+        "~/.config/opencode/**",
+        "~/.config/magpie/library",
+        "~/.config/magpie/library/**"
       ],
       "panel": {
         "id": "team-studio",

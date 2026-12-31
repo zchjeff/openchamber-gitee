@@ -81,5 +81,10 @@ describe('openchamber manifest', () => {
     expect(contributes.panel.name).toBe('Bot Studio');
     expect(contributes.filesystem).toContain('~/.config/opencode');
     expect(contributes.filesystem).toContain('~/.config/opencode/**');
+    // magpie keeps the real skill directories in ~/.config/magpie/library and
+    // links them from ~/.config/opencode/skills; the host canonicalises paths
+    // before checking the globs, so the real location must be declared too.
+    expect(contributes.filesystem).toContain('~/.config/magpie/library');
+    expect(contributes.filesystem).toContain('~/.config/magpie/library/**');
   });
 });

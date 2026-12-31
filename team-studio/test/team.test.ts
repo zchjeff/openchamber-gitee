@@ -2,23 +2,31 @@
 // YAML subset round trip on a .ocgi/team.yaml shape, agent markdown
 // round trip (frontmatter + bot-meta), permissions mapping for the nine
 // role templates, roster slots and the JSONC catalog reader.
+import path from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import {
+  SCAFFOLD_DEPLOY_YAML,
+  SCAFFOLD_RULE_FILES,
+  SCAFFOLD_VERSION,
   agentSummary,
+  applyScaffoldUpgrade,
   catalogFromConfig,
-  defaultTeam,
+  composeAgentBody,
   defaultTeamScaffold,
   liveAgentPath,
   parseAgentMarkdown,
   parseFrontmatter,
   parseJsonc,
+  parseRuleMarkdown,
   parseYaml,
   permissionsFor,
+  planScaffoldUpgrade,
   serializeAgentMarkdown,
   slotsFrom,
   teamToYaml,
   toTeamDoc,
   type AgentDoc,
+  type TeamDoc,
   type YamlValue,
 } from '../panel/team';
 
@@ -168,6 +176,24 @@ describe('YAML subset round trip', () => {
     // Folded duty comes out as a single plain line after normalization.
     expect(emitted).toContain('  duty: 单一会话入口：先做需求校验与 roster 校验，再按 flows 把工作分派给子 bot → 收齐各子 bot 产出 → 汇总回写 Gitee 工作项评论 → 在会话里汇报结果。');
   });
+
+  test('optional model key is emitted when set and omitted when unset', () => {
+    const base = toTeamDoc(parseYaml(TEAM_YAML));
+    expect(base.orchestrator.model).toBeUndefined();
+    expect(base.roles[0].model).toBeUndefined();
+    expect(teamToYaml(base)).not.toContain('model:');
+    base.orchestrator.model = 'magpie/auto/glm-5.3';
+    base.roles[1].model = 'magpie/group/stable-dp-v4.1-flash';
+    const emitted = teamToYaml(base);
+    expect(emitted).toContain('  model: magpie/auto/glm-5.3');
+    expect(emitted).toContain('    model: magpie/group/stable-dp-v4.1-flash');
+    const back = toTeamDoc(parseYaml(emitted));
+    expect(back.orchestrator.model).toBe('magpie/auto/glm-5.3');
+    expect(back.roles[1].model).toBe('magpie/group/stable-dp-v4.1-flash');
+    // Clearing a model drops the key instead of emitting null.
+    back.roles[1].model = undefined;
+    expect(teamToYaml(back)).not.toContain('model: null');
+  });
 });
 
 describe('roster slots', () => {
@@ -225,6 +251,7 @@ template: .ocgi/templates/backend.md
       title: '后端工程师（Java）',
       skills: ['tdd'],
       mcps: ['codegraph', 'dbx'],
+      rules: [],
       fallback: 'orchestrator',
       template: '.ocgi/templates/backend.md',
     });
@@ -244,7 +271,7 @@ template: .ocgi/templates/backend.md
     for (const line of emitted.split('\n')) {
       if (line.startsWith('  ')) expect(line.length).toBeLessThanOrEqual(80);
     }
-    expect(emitted).toContain('<!-- bot-meta\nrole: backend\ntitle: 后端工程师（Java）\nskills: [tdd]\nmcps: [codegraph, dbx]\nfallback: orchestrator\ntemplate: .ocgi/templates/backend.md\n-->');
+    expect(emitted).toContain('<!-- bot-meta\nrole: backend\ntitle: 后端工程师（Java）\nskills: [tdd]\nmcps: [codegraph, dbx]\nrules: []\nfallback: orchestrator\ntemplate: .ocgi/templates/backend.md\n-->');
   });
 
   test('extra frontmatter keys survive the round trip', () => {
@@ -262,6 +289,20 @@ template: .ocgi/templates/backend.md
     expect(parseAgentMarkdown(emitted).description).toBe('line one\nline two');
   });
 
+  test('frontmatter model is a first-class field (not extra) and round trips', () => {
+    const withModel = AGENT_MD.replace('mode: subagent\n', 'mode: subagent\nmodel: magpie/auto/glm-5.3\n');
+    const doc = parseAgentMarkdown(withModel);
+    expect(doc.model).toBe('magpie/auto/glm-5.3');
+    expect(doc.extra).toEqual({});
+    const emitted = serializeAgentMarkdown(doc);
+    expect(emitted).toContain('mode: subagent\nmodel: magpie/auto/glm-5.3\npermissions:');
+    expect(parseAgentMarkdown(emitted).model).toBe('magpie/auto/glm-5.3');
+    // Empty model emits no model line and stays empty after parsing.
+    const bare = parseAgentMarkdown(AGENT_MD);
+    expect(bare.model).toBe('');
+    expect(serializeAgentMarkdown(bare)).not.toContain('model:');
+  });
+
   test('agent without permissions or bot-meta still parses', () => {
     const doc = parseAgentMarkdown('---\ndescription: Explorer\nmode: subagent\n---\n# Explorer\n');
     expect(doc.permissions).toEqual([]);
@@ -270,6 +311,60 @@ template: .ocgi/templates/backend.md
     expect(parseFrontmatter('no frontmatter')).toBeNull();
     expect(agentSummary(null)).toEqual({ description: '', mode: '' });
     expect(agentSummary('---\ndescription: 全局代理\nmode: primary\n---\nx')).toEqual({ description: '全局代理', mode: 'primary' });
+  });
+});
+
+describe('rule files and generated body sections', () => {
+  test('parseRuleMarkdown reads the first H1 as title and the rest as content', () => {
+    expect(parseRuleMarkdown('zh-output', '# 中文输出\n\n所有输出使用中文。\n')).toEqual({
+      id: 'zh-output',
+      title: '中文输出',
+      content: '所有输出使用中文。',
+    });
+    expect(parseRuleMarkdown('plain', '没有标题的规则正文\n')).toEqual({
+      id: 'plain',
+      title: 'plain',
+      content: '没有标题的规则正文',
+    });
+  });
+
+  test('composeAgentBody regenerates 职责/边界/规则 and keeps the other sections', () => {
+    const body = '# 你：测试工程师（team/tester）\n\n## 职责\n旧职责\n\n## 工作方式\n- 保留我\n\n## 输出格式\n- 旧输出格式\n\n## 规则\n### 旧规则\n旧内容';
+    const next = composeAgentBody({
+      body,
+      duty: '写测试与回归',
+      duties: ['补用例', '跑测试'],
+      boundaries: ['只改测试目录'],
+      rules: [{ id: 'zh-output', title: '中文输出', content: '所有输出使用中文。' }],
+    });
+    expect(next).toBe(
+      [
+        '# 你：测试工程师（team/tester）',
+        '',
+        '## 职责',
+        '写测试与回归',
+        '- 补用例',
+        '- 跑测试',
+        '',
+        '## 边界',
+        '- 只改测试目录',
+        '',
+        '## 规则',
+        '### 中文输出（zh-output）',
+        '所有输出使用中文。',
+        '',
+        '## 工作方式',
+        '- 保留我',
+        '',
+        '## 输出格式',
+        '- 旧输出格式',
+      ].join('\n'),
+    );
+    // Empty boundaries/rules drop their sections; re-running is idempotent.
+    const minimal = composeAgentBody({ body: next, duty: '写测试与回归', duties: [], boundaries: [], rules: [] });
+    expect(minimal).not.toContain('## 边界');
+    expect(minimal).not.toContain('## 规则');
+    expect(composeAgentBody({ body: minimal, duty: '写测试与回归', duties: [], boundaries: [], rules: [] })).toBe(minimal);
   });
 });
 
@@ -342,13 +437,36 @@ describe('JSONC config catalog', () => {
       }),
     ).toEqual({
       model: 'provider/model#variant',
+      models: ['provider/model#variant'],
       mcps: [
         { name: 'codegraph', type: 'local' },
         { name: 'playwright', type: 'local' },
       ],
     });
-    expect(catalogFromConfig(null)).toEqual({ mcps: [], model: '' });
-    expect(catalogFromConfig({})).toEqual({ mcps: [], model: '' });
+    expect(catalogFromConfig(null)).toEqual({ mcps: [], model: '', models: [] });
+    expect(catalogFromConfig({})).toEqual({ mcps: [], model: '', models: [] });
+  });
+
+  test('catalogFromConfig lists provider models with the global default first', () => {
+    expect(
+      catalogFromConfig({
+        model: 'magpie/group/stable-dp-v4.1-flash',
+        providers: {
+          ccswitch: {
+            models: { 'deepseek-v4.1-flash': { modelID: 'deepseek-v4.1-flash' } },
+          },
+          'local-llm': {
+            models: { 'glm-5.2': { modelID: 'glm-5.2' }, 'deepseek-v4.1-flash': { modelID: 'deepseek-v4.1-flash' } },
+          },
+          magpie: { name: 'magpie' },
+        },
+      }).models,
+    ).toEqual([
+      'magpie/group/stable-dp-v4.1-flash',
+      'ccswitch/deepseek-v4.1-flash',
+      'local-llm/glm-5.2',
+      'local-llm/deepseek-v4.1-flash',
+    ]);
   });
 });
 
@@ -360,8 +478,8 @@ test('parseYaml returns typed values usable by the emitter', () => {
 });
 describe('default team scaffold', () => {
   test('ships a generic roster of the orchestrator and nine roles with three flows', () => {
-    const team = defaultTeam('demo-repo');
-    expect(team.version).toBe(1);
+    const team = defaultTeamScaffold('demo-repo').team;
+    expect(team.version).toBe(SCAFFOLD_VERSION);
     expect(team.project.name).toBe('demo-repo');
     expect(team.orchestrator.agent).toBe('team/orchestrator');
     expect(team.roles.map((role) => role.id)).toEqual([
@@ -394,9 +512,12 @@ describe('default team scaffold', () => {
     const slots = slotsFrom(scaffold.team);
     expect(scaffold.files.map((file) => file.rel)).toEqual([
       '.ocgi/team.yaml',
+      '.ocgi/deploy.yaml',
+      ...Object.keys(SCAFFOLD_RULE_FILES).sort().map((id) => `.ocgi/rules/${id}.md`),
       ...slots.flatMap((slot) => [slot.templateRel, slot.liveRel]),
     ]);
-    expect(scaffold.files).toHaveLength(21);
+    expect(scaffold.files).toHaveLength(32);
+    expect(scaffold.files.find((file) => file.rel === '.ocgi/deploy.yaml')!.content).toBe(SCAFFOLD_DEPLOY_YAML);
     expect(toTeamDoc(parseYaml(scaffold.files[0].content))).toEqual(scaffold.team);
     for (const slot of slots) {
       const template = scaffold.files.find((file) => file.rel === slot.templateRel);
@@ -408,18 +529,20 @@ describe('default team scaffold', () => {
       const skills = chief ? ['software-factory', 'ask-matt', 'implement-spec', 'retro', 'triage'] : slot.skills;
       const mcps = chief ? ['codegraph'] : slot.mcps;
       expect(doc.mode).toBe(slot.mode);
+      expect(doc.model).toBe(slot.model);
       expect(doc.meta).toEqual({
         role: slot.id,
         title: slot.title,
         skills,
         mcps,
+        rules: slot.rules,
         fallback: slot.fallback,
         template: slot.templateRel,
       });
       expect(doc.permissions).toEqual(permissionsFor(slot.mode, slot.constraints, skills));
       expect(doc.body.length).toBeGreaterThan(80);
     }
-    const chiefDoc = parseAgentMarkdown(scaffold.files[1].content);
+    const chiefDoc = parseAgentMarkdown(scaffold.files.find((file) => file.rel === slots[0].templateRel)!.content);
     expect(chiefDoc.mode).toBe('primary');
     expect(chiefDoc.permissions).toEqual([{ action: 'subagent', resource: '*', effect: 'allow' }]);
     expect(chiefDoc.body).toContain('原型门禁');
@@ -427,5 +550,207 @@ describe('default team scaffold', () => {
     const tester = scaffold.team.roles.find((role) => role.id === 'tester')!;
     expect(tester.constraints).toEqual(['edit-tests-only']);
     expect(scaffold.team.roles.find((role) => role.id === 'deployer')!.constraints).toEqual(['deny-edit', 'shell-ask']);
+  });
+  test('ships a layered default model for every bot', () => {
+    const team = defaultTeamScaffold('demo-repo').team;
+    const flagship = 'magpie/auto/glm-5.3';
+    const flash = 'magpie/group/stable-dp-v4.1-flash';
+    expect(team.orchestrator.model).toBe(flagship);
+    const expected: Record<string, string> = {
+      planner: flagship,
+      architect: flagship,
+      prototyper: flagship,
+      investigator: flagship,
+      reviewer: flagship,
+      frontend: flash,
+      backend: flash,
+      tester: flash,
+      deployer: flash,
+    };
+    for (const role of team.roles) expect(role.model).toBe(expected[role.id]);
+  });
+});
+
+describe('default-team scaffold upgrade', () => {
+  const scaffold = defaultTeamScaffold('demo-repo');
+  const scaffoldTemplates = (): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const slot of slotsFrom(scaffold.team)) {
+      out[slot.id] = scaffold.files.find((file) => file.rel === slot.templateRel)!.content;
+    }
+    return out;
+  };
+  const legacyProject = (): { team: TeamDoc; templates: Record<string, string | null> } => {
+    const team = JSON.parse(JSON.stringify(scaffold.team)) as TeamDoc;
+    team.version = 1;
+    team.roles = team.roles
+      .filter((role) => role.id === 'planner')
+      .map((role) => ({ ...role, duty: '项目自己的规划职责' }));
+    team.roles.push({
+      id: 'custom-bot',
+      title: '自定义角色',
+      mode: 'subagent',
+      duty: '项目自加的角色',
+      duties: [],
+      boundaries: [],
+      skills: [],
+      mcps: [],
+      rules: [],
+      fallback: 'orchestrator',
+      constraints: [],
+    });
+    team.conventions = { ...team.conventions, output_language: 'en' };
+    const all = scaffoldTemplates();
+    // The orchestrator template and planner template were customised by the project.
+    const templates: Record<string, string | null> = {
+      orchestrator: all.orchestrator.replace('主理人', '项目主理人'),
+      planner: all.planner.replace('规划师', '项目规划师'),
+      'custom-bot': '# custom\n',
+    };
+    return { team, templates };
+  };
+
+  test('built-in default team carries the current scaffold version', () => {
+    expect(scaffold.team.version).toBe(SCAFFOLD_VERSION);
+    expect(SCAFFOLD_VERSION).toBeGreaterThan(1);
+  });
+
+  test('plans added, changed, custom and config items against an older project', () => {
+    const { team, templates } = legacyProject();
+    const plan = planScaffoldUpgrade(team, templates, scaffold);
+    expect(plan.fromVersion).toBe(1);
+    expect(plan.toVersion).toBe(SCAFFOLD_VERSION);
+    const byId = (id: string) => plan.items.find((item) => item.id === id)!;
+    expect(byId('planner').status).toBe('changed');
+    expect(byId('planner').defaultAdopt).toBe(false);
+    expect(byId('planner').projectText).toContain('项目规划师');
+    expect(byId('planner').scaffoldText).toBe(scaffoldTemplates().planner);
+    expect(byId('orchestrator').status).toBe('changed');
+    expect(byId('orchestrator').defaultAdopt).toBe(false);
+    expect(byId('prototyper').status).toBe('added');
+    expect(byId('prototyper').defaultAdopt).toBe(true);
+    expect(byId('prototyper').projectText).toBeNull();
+    expect(byId('custom-bot').status).toBe('custom');
+    expect(byId('custom-bot').defaultAdopt).toBe(false);
+    expect(byId('@config').status).toBe('changed');
+    expect(byId('@config').defaultAdopt).toBe(false);
+    // Rule files and deploy.yaml are missing in the legacy project -> all added.
+    expect(byId('rule/zh-output').status).toBe('added');
+    expect(byId('rule/zh-output').defaultAdopt).toBe(true);
+    expect(byId('rule/zh-output').kind).toBe('rule');
+    expect(byId('rule/zh-output').projectText).toBeNull();
+    expect(byId('@deploy').status).toBe('added');
+    expect(byId('@deploy').kind).toBe('deploy');
+    expect(plan.adoptable).toBe(22); // orchestrator + planner + 8 roles + 10 rules + deploy + config
+  });
+
+  test('an up-to-date project reports no adoptable items', () => {
+    const all = scaffoldTemplates();
+    const rules: Record<string, string | null> = {};
+    for (const [id, content] of Object.entries(SCAFFOLD_RULE_FILES)) rules[id] = content;
+    const plan = planScaffoldUpgrade(scaffold.team, all, scaffold, rules, SCAFFOLD_DEPLOY_YAML);
+    expect(plan.adoptable).toBe(0);
+    expect(plan.items.every((item) => item.status === 'unchanged')).toBe(true);
+  });
+
+  test('a custom rule file is kept and not adoptable', () => {
+    const rules: Record<string, string | null> = {};
+    for (const [id, content] of Object.entries(SCAFFOLD_RULE_FILES)) rules[id] = content;
+    rules['zh-output'] = '# 中文输出\n项目自己的措辞\n';
+    rules['project-extra'] = '# 项目自加规则\n只在本项目生效\n';
+    const plan = planScaffoldUpgrade(scaffold.team, scaffoldTemplates(), scaffold, rules, SCAFFOLD_DEPLOY_YAML);
+    const byId = (id: string) => plan.items.find((item) => item.id === id)!;
+    expect(byId('rule/zh-output').status).toBe('changed');
+    expect(byId('rule/zh-output').defaultAdopt).toBe(false);
+    expect(byId('rule/zh-output').projectText).toContain('项目自己的措辞');
+    expect(byId('rule/project-extra').status).toBe('custom');
+    expect(byId('rule/project-extra').defaultAdopt).toBe(false);
+  });
+
+  test('applying an upgrade adopts only selected items and preserves custom roles', () => {
+    const { team, templates } = legacyProject();
+    const result = applyScaffoldUpgrade(team, scaffold, ['prototyper', '@config']);
+    expect(result.team.version).toBe(SCAFFOLD_VERSION);
+    expect(result.files.map((file) => file.rel)).toEqual([
+      '.ocgi/templates/prototyper.md',
+      '.opencode/agents/team/prototyper.md',
+      '.ocgi/team.yaml',
+    ]);
+    const prototyper = result.team.roles.find((role) => role.id === 'prototyper')!;
+    expect(prototyper).toEqual(scaffold.team.roles.find((role) => role.id === 'prototyper')!);
+    // Unselected planner keeps the project's own duty.
+    expect(result.team.roles.find((role) => role.id === 'planner')!.duty).toBe('项目自己的规划职责');
+    // Custom role is never touched.
+    expect(result.team.roles.find((role) => role.id === 'custom-bot')!.title).toBe('自定义角色');
+    // Config was selected.
+    expect(result.team.conventions).toEqual(scaffold.team.conventions);
+    expect(result.team.flows).toEqual(scaffold.team.flows);
+    // Team yaml parses back to the merged team and the prototyper template is written.
+    const teamFile = result.files.find((file) => file.rel === '.ocgi/team.yaml')!;
+    expect(toTeamDoc(parseYaml(teamFile.content))).toEqual(result.team);
+    expect(result.files.find((file) => file.rel === '.ocgi/templates/prototyper.md')!.content).toBe(
+      templates.prototyper ?? scaffoldTemplates().prototyper,
+    );
+  });
+
+  test('a model difference marks the role as changed and adopting copies the model', () => {
+    const team = JSON.parse(JSON.stringify(scaffold.team)) as TeamDoc;
+    team.roles[0].model = 'local-llm/glm-5.2';
+    const all = scaffoldTemplates();
+    const rules: Record<string, string | null> = {};
+    for (const [id, content] of Object.entries(SCAFFOLD_RULE_FILES)) rules[id] = content;
+    const plan = planScaffoldUpgrade(team, all, scaffold, rules, SCAFFOLD_DEPLOY_YAML);
+    expect(plan.items.find((item) => item.id === 'planner')!.status).toBe('changed');
+    expect(plan.adoptable).toBe(1);
+    const result = applyScaffoldUpgrade(team, scaffold, ['planner']);
+    expect(result.team.roles.find((role) => role.id === 'planner')!.model).toBe(scaffold.team.roles.find((role) => role.id === 'planner')!.model);
+    const teamFile = result.files.find((file) => file.rel === '.ocgi/team.yaml')!;
+    expect(toTeamDoc(parseYaml(teamFile.content))).toEqual(result.team);
+  });
+
+  test('applying selected rule and deploy items writes their files', () => {
+    const { team } = legacyProject();
+    const result = applyScaffoldUpgrade(team, scaffold, ['rule/zh-output', '@deploy']);
+    expect(result.files.map((file) => file.rel)).toEqual([
+      '.ocgi/rules/zh-output.md',
+      '.ocgi/deploy.yaml',
+      '.ocgi/team.yaml',
+    ]);
+    expect(result.files.find((file) => file.rel === '.ocgi/rules/zh-output.md')!.content).toBe(SCAFFOLD_RULE_FILES['zh-output']);
+    expect(result.files.find((file) => file.rel === '.ocgi/deploy.yaml')!.content).toBe(SCAFFOLD_DEPLOY_YAML);
+  });
+
+  test('built-in defaults come from the repo .opencode live bots and .ocgi/team.yaml', async () => {
+    const repoRoot = path.resolve(import.meta.dir, '..', '..');
+    const built = defaultTeamScaffold('demo-repo');
+    for (const slot of slotsFrom(built.team)) {
+      const live = await Bun.file(path.join(repoRoot, '.opencode', 'agents', 'team', `${slot.id}.md`)).text();
+      expect(built.files.find((file) => file.rel === slot.liveRel)!.content).toBe(live);
+      expect(built.files.find((file) => file.rel === slot.templateRel)!.content).toBe(live);
+    }
+    const raw = await Bun.file(path.join(repoRoot, '.ocgi', 'team.yaml')).text();
+    const version = Number(/^version:\s*(\d+)/m.exec(raw)![1]);
+    expect(SCAFFOLD_VERSION).toBe(version);
+  });
+
+  test('panel/scaffold-data.ts is in sync with .ocgi + .opencode', () => {
+    const run = Bun.spawnSync({
+      cmd: ['bun', 'scripts/embed-scaffold.ts', '--check'],
+      cwd: path.resolve(import.meta.dir, '..'),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(run.stderr.toString()).toBe('');
+    expect(run.exitCode).toBe(0);
+  });
+
+  test('applying without a selection keeps the roster and only bumps the version', () => {
+    const { team } = legacyProject();
+    const result = applyScaffoldUpgrade(team, scaffold, []);
+    expect(result.files.map((file) => file.rel)).toEqual(['.ocgi/team.yaml']);
+    expect(result.team.version).toBe(SCAFFOLD_VERSION);
+    expect(result.team.roles.map((role) => role.id)).toEqual(['planner', 'custom-bot']);
+    expect(result.team.roles.find((role) => role.id === 'planner')!.duty).toBe('项目自己的规划职责');
+    expect(result.team.conventions.output_language).toBe('en');
   });
 });

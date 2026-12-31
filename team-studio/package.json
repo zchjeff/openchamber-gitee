@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Bot Studio: OpenChamber panel for the .ocgi team roster, bot roster/editor and OpenCode resource catalog",
   "scripts": {
-    "build": "bun ../../openchamber/packages/sdk/scripts/bundle-guest.ts panel/main.ts panel/main.js",
+    "embed": "bun scripts/embed-scaffold.ts",
+    "build": "bun scripts/embed-scaffold.ts && bun ../../openchamber/packages/sdk/scripts/bundle-guest.ts panel/main.ts panel/main.js",
     "test": "bun test",
     "package": "bun scripts/package.ts"
   },
@@ -20,7 +21,9 @@
       ],
       "filesystem": [
         "~/.config/opencode",
-        "~/.config/opencode/**"
+        "~/.config/opencode/**",
+        "~/.config/magpie/library",
+        "~/.config/magpie/library/**"
       ],
       "panel": {
         "id": "team-studio",

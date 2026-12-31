@@ -7,6 +7,10 @@
 // - JSONC parsing for ~/.config/opencode/opencode.json (resource catalog)
 // Unit tests import this module directly (bun test).
 
+import { SCAFFOLD_BOT_FILES, SCAFFOLD_DEPLOY_YAML, SCAFFOLD_RULE_FILES, SCAFFOLD_TEAM_YAML, SCAFFOLD_VERSION } from './scaffold-data';
+
+export { SCAFFOLD_DEPLOY_YAML, SCAFFOLD_RULE_FILES, SCAFFOLD_VERSION };
+
 export type YamlScalar = string | number | boolean | null;
 export type YamlValue = YamlScalar | YamlValue[] | { [key: string]: YamlValue };
 
@@ -16,9 +20,14 @@ export type RoleMeta = {
   id: string;
   title: string;
   mode: string;
+  /** 可选：providerID/modelID[#variant]；键缺席 = 继承全局默认模型 */
+  model?: string;
   duty: string;
+  duties: string[];
+  boundaries: string[];
   skills: string[];
   mcps: string[];
+  rules: string[];
   fallback: string;
   constraints: string[];
 };
@@ -27,7 +36,12 @@ export type OrchestratorMeta = {
   agent: string;
   title: string;
   template: string;
+  /** 可选：providerID/modelID[#variant]；键缺席 = 继承全局默认模型 */
+  model?: string;
   duty: string;
+  duties: string[];
+  boundaries: string[];
+  rules: string[];
   fallback: string;
 };
 
@@ -58,9 +72,13 @@ export type BotSlot = {
   agentId: string;
   title: string;
   mode: string;
+  model: string;
   duty: string;
+  duties: string[];
+  boundaries: string[];
   skills: string[];
   mcps: string[];
+  rules: string[];
   fallback: string;
   constraints: string[];
   liveRel: string;
@@ -72,13 +90,19 @@ export type AgentMetaDoc = {
   title: string;
   skills: string[];
   mcps: string[];
+  rules: string[];
   fallback: string;
   template: string;
 };
 
+/** A rule file under .ocgi/rules/<id>.md: first H1 is the display title, the rest is content. */
+export type RuleDoc = { id: string; title: string; content: string };
+
 export type AgentDoc = {
   description: string;
   mode: string;
+  /** frontmatter `model:`（'' = 不输出该行 = 继承全局默认） */
+  model: string;
   permissions: Permission[];
   extra: Record<string, YamlValue>;
   body: string;
@@ -356,6 +380,7 @@ const inlineSeq = (items: YamlValue[]): string => `[${items.map((item) => inline
 const emitEntries = (obj: Record<string, YamlValue>, indent: number, out: string[]): void => {
   const pad = ' '.repeat(indent);
   for (const [key, value] of Object.entries(obj)) {
+    if (value === undefined) continue;
     if (Array.isArray(value)) {
       if (value.length === 0) {
         out.push(`${pad}${key}: []`);
@@ -368,7 +393,7 @@ const emitEntries = (obj: Record<string, YamlValue>, indent: number, out: string
         out.push(`${pad}${key}:`);
         for (const item of value) {
           if (isRecord(item as YamlValue)) {
-            const entries = Object.entries(item as Record<string, YamlValue>);
+            const entries = Object.entries(item as Record<string, YamlValue>).filter(([, childValue]) => childValue !== undefined);
             entries.forEach(([childKey, childValue], index) => {
               const prefix = index === 0 ? `${pad}  - ` : `${pad}    `;
               if (Array.isArray(childValue) && childValue.every((x) => x === null || typeof x !== 'object')) {
@@ -435,7 +460,11 @@ export function toTeamDoc(value: YamlValue): TeamDoc {
       agent: str(orchRaw.agent, 'team/orchestrator'),
       title: str(orchRaw.title, '主理人'),
       template: str(orchRaw.template, '.ocgi/templates/orchestrator.md'),
+      model: str(orchRaw.model).trim() || undefined,
       duty: str(orchRaw.duty).trim(),
+      duties: strList(orchRaw.duties),
+      boundaries: strList(orchRaw.boundaries),
+      rules: strList(orchRaw.rules),
       fallback: str(orchRaw.fallback, 'build'),
     },
     roles: rolesRaw.map((raw, index) => {
@@ -445,9 +474,13 @@ export function toTeamDoc(value: YamlValue): TeamDoc {
         id,
         title: str(item.title, id),
         mode: str(item.mode, 'subagent'),
+        model: str(item.model).trim() || undefined,
         duty: str(item.duty).trim(),
+        duties: strList(item.duties),
+        boundaries: strList(item.boundaries),
         skills: strList(item.skills),
         mcps: strList(item.mcps),
+        rules: strList(item.rules),
         fallback: str(item.fallback, 'orchestrator'),
         constraints: strList(item.constraints),
       };
@@ -464,10 +497,11 @@ export function toTeamDoc(value: YamlValue): TeamDoc {
 const TEAM_YAML_HEADER = [
   '# .ocgi/team.yaml — 主理人团队名册（ocgi team 约定层）',
   '#',
-  '# 约定层：本文件 + .ocgi/templates/（角色模板）+ .ocgi/deploy.yaml',
+  '# 约定层：本文件 + .ocgi/templates/（角色模板）+ .ocgi/rules/（Bot 专属规则）+ .ocgi/deploy.yaml',
   '# 运行层：.opencode/agents/team/<id>.md（Bot Studio 面板从模板生成/编辑写入；OpenCode 热加载）',
   '# 入口：主理人 team/orchestrator（primary agent），按本文件做 roster 校验、分派与缺员降级',
-  '# 每个 agent 文件尾部带 bot-meta HTML 注释（role/skills/mcps/fallback），供面板解析',
+  '# 每个 agent 文件尾部带 bot-meta HTML 注释（role/skills/mcps/rules/fallback），供面板解析',
+  '# roles[].model / orchestrator.model 可选（providerID/modelID，如 magpie/auto/glm-5.3）；键缺席 = 继承全局默认模型',
   '# 本文件由 Bot Studio 面板按固定结构重写；也可手改（保持以下键名与层级即可）',
 ].join('\n');
 
@@ -552,6 +586,7 @@ export function parseAgentMarkdown(text: string): AgentDoc {
           title: str(parsed.title),
           skills: strList(parsed.skills),
           mcps: strList(parsed.mcps),
+          rules: strList(parsed.rules),
           fallback: str(parsed.fallback),
           template: str(parsed.template),
         };
@@ -569,12 +604,13 @@ export function parseAgentMarkdown(text: string): AgentDoc {
     : [];
   const extra: Record<string, YamlValue> = {};
   for (const [key, value] of Object.entries(data)) {
-    if (key === 'description' || key === 'mode' || key === 'permissions') continue;
+    if (key === 'description' || key === 'mode' || key === 'model' || key === 'permissions') continue;
     extra[key] = value;
   }
   return {
     description: str(data.description),
     mode: str(data.mode, 'subagent'),
+    model: str(data.model).trim(),
     permissions,
     extra,
     body: body.trim(),
@@ -609,6 +645,8 @@ export function serializeAgentMarkdown(doc: AgentDoc): string {
     lines.push(`description: ${JSON.stringify(description)}`);
   }
   lines.push(`mode: ${inlineScalar(doc.mode)}`);
+  const model = (doc.model ?? '').trim();
+  if (model !== '') lines.push(`model: ${inlineScalar(model)}`);
   if (doc.permissions.length === 0) {
     lines.push('permissions: []');
   } else {
@@ -629,6 +667,7 @@ export function serializeAgentMarkdown(doc: AgentDoc): string {
     metaLines.push(`title: ${inlineScalar(doc.meta.title)}`);
     metaLines.push(`skills: ${inlineSeq(doc.meta.skills)}`);
     metaLines.push(`mcps: ${inlineSeq(doc.meta.mcps)}`);
+    metaLines.push(`rules: ${inlineSeq(doc.meta.rules ?? [])}`);
     metaLines.push(`fallback: ${inlineScalar(doc.meta.fallback)}`);
     metaLines.push(`template: ${inlineScalar(doc.meta.template)}`);
     metaLines.push('-->');
@@ -637,6 +676,80 @@ export function serializeAgentMarkdown(doc: AgentDoc): string {
   if (metaLines.length === 0) return `${head}\n${body}\n`;
   if (body === '') return `${head}\n${metaLines.join('\n')}\n`;
   return `${head}\n${body}\n\n${metaLines.join('\n')}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// Rules (.ocgi/rules/<id>.md) and agent body composition
+// ---------------------------------------------------------------------------
+
+/**
+ * Parse a rule file: the first non-empty line, when it is an H1, is the display
+ * title; the remaining text is the rule content.
+ */
+export function parseRuleMarkdown(id: string, text: string): RuleDoc {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const first = lines.findIndex((line) => line.trim() !== '');
+  if (first >= 0 && /^#\s+/.test(lines[first])) {
+    const title = lines[first].replace(/^#\s+/, '').trim();
+    return { id, title: title || id, content: lines.slice(first + 1).join('\n').trim() };
+  }
+  return { id, title: id, content: text.trim() };
+}
+
+const GENERATED_SECTIONS = ['职责', '边界', '规则'];
+
+export type AgentBodyInput = {
+  body: string;
+  duty: string;
+  duties: string[];
+  boundaries: string[];
+  rules: RuleDoc[];
+};
+
+/**
+ * Regenerate the managed sections (## 职责 / ## 边界 / ## 规则) from the
+ * structured fields and rules, keeping every other section of `body` verbatim.
+ * Sections are emitted in order right after the leading H1.
+ */
+export function composeAgentBody(input: AgentBodyInput): string {
+  const lines = input.body.replace(/\r\n?/g, '\n').split('\n');
+  const head: string[] = [];
+  const sections: { title: string; lines: string[] }[] = [];
+  let current: { title: string; lines: string[] } | null = null;
+  for (const line of lines) {
+    const match = /^##\s+(.+?)\s*$/.exec(line);
+    if (match) {
+      current = { title: match[1], lines: [] };
+      sections.push(current);
+    } else if (current) {
+      current.lines.push(line);
+    } else {
+      head.push(line);
+    }
+  }
+  const generated: { title: string; lines: string[] }[] = [];
+  const dutyLines: string[] = [];
+  if (input.duty.trim() !== '') dutyLines.push(input.duty.trim());
+  for (const item of input.duties) if (item.trim() !== '') dutyLines.push(`- ${item.trim()}`);
+  if (dutyLines.length > 0) generated.push({ title: '职责', lines: dutyLines });
+  const boundaryLines = input.boundaries.filter((item) => item.trim() !== '').map((item) => `- ${item.trim()}`);
+  if (boundaryLines.length > 0) generated.push({ title: '边界', lines: boundaryLines });
+  const ruleLines: string[] = [];
+  for (const rule of input.rules) {
+    if (ruleLines.length > 0) ruleLines.push('');
+    ruleLines.push(`### ${rule.title}（${rule.id}）`);
+    if (rule.content !== '') ruleLines.push(rule.content);
+  }
+  if (input.rules.length > 0) generated.push({ title: '规则', lines: ruleLines });
+  const kept = sections.filter((section) => !GENERATED_SECTIONS.includes(section.title));
+  const output: string[] = [];
+  const headText = head.join('\n').trim();
+  if (headText !== '') output.push(headText);
+  for (const section of [...generated, ...kept]) {
+    const content = section.lines.join('\n').trim();
+    output.push(content === '' ? `## ${section.title}` : `## ${section.title}\n${content}`);
+  }
+  return output.join('\n\n').trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -656,9 +769,13 @@ export function slotsFrom(team: TeamDoc): BotSlot[] {
       agentId: team.orchestrator.agent || 'team/orchestrator',
       title: team.orchestrator.title,
       mode: 'primary',
+      model: team.orchestrator.model ?? '',
       duty: team.orchestrator.duty,
+      duties: team.orchestrator.duties,
+      boundaries: team.orchestrator.boundaries,
       skills: [],
       mcps: [],
+      rules: team.orchestrator.rules,
       fallback: team.orchestrator.fallback,
       constraints: [],
       liveRel: liveAgentPath('orchestrator'),
@@ -672,9 +789,13 @@ export function slotsFrom(team: TeamDoc): BotSlot[] {
       agentId: `team/${role.id}`,
       title: role.title,
       mode: role.mode,
+      model: role.model ?? '',
       duty: role.duty,
+      duties: role.duties,
+      boundaries: role.boundaries,
       skills: role.skills,
       mcps: role.mcps,
+      rules: role.rules,
       fallback: role.fallback,
       constraints: role.constraints,
       liveRel: liveAgentPath(role.id),
@@ -732,11 +853,33 @@ export function parseJsonc(text: string): unknown {
   return JSON.parse(out);
 }
 
-export function catalogFromConfig(config: unknown): { mcps: { name: string; type: string }[]; model: string } {
-  const out: { mcps: { name: string; type: string }[]; model: string } = { mcps: [], model: '' };
+export function catalogFromConfig(config: unknown): { mcps: { name: string; type: string }[]; model: string; models: string[] } {
+  const out: { mcps: { name: string; type: string }[]; model: string; models: string[] } = { mcps: [], model: '', models: [] };
   if (config === null || typeof config !== 'object' || Array.isArray(config)) return out;
   const root = config as Record<string, unknown>;
   if (typeof root.model === 'string') out.model = root.model;
+  const seenModels = new Set<string>();
+  const pushModel = (id: string): void => {
+    if (id === '' || seenModels.has(id)) return;
+    seenModels.add(id);
+    out.models.push(id);
+  };
+  pushModel(out.model);
+  const providers = root.providers;
+  if (providers !== null && typeof providers === 'object' && !Array.isArray(providers)) {
+    for (const [providerId, provider] of Object.entries(providers as Record<string, unknown>)) {
+      if (provider === null || typeof provider !== 'object' || Array.isArray(provider)) continue;
+      const models = (provider as Record<string, unknown>).models;
+      if (models === null || typeof models !== 'object' || Array.isArray(models)) continue;
+      for (const [key, model] of Object.entries(models as Record<string, unknown>)) {
+        const modelID =
+          model !== null && typeof model === 'object' && !Array.isArray(model) && typeof (model as Record<string, unknown>).modelID === 'string'
+            ? String((model as Record<string, unknown>).modelID)
+            : '';
+        pushModel(`${providerId}/${modelID !== '' ? modelID : key}`);
+      }
+    }
+  }
   const mcp = root.mcp;
   if (mcp !== null && typeof mcp === 'object' && !Array.isArray(mcp)) {
     const servers = (mcp as Record<string, unknown>).servers;
@@ -762,265 +905,270 @@ export function agentSummary(markdown: string | null): { description: string; mo
   return { description: str(fm.data.description), mode: str(fm.data.mode) };
 }
 
-const ORCHESTRATOR_SKILLS = ['software-factory', 'ask-matt', 'implement-spec', 'retro', 'triage'];
-const ORCHESTRATOR_MCPS = ['codegraph'];
-
-const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
-
-const ORCHESTRATOR_BODY = `# 你：主理人（team/orchestrator）
-
-你是本项目的主理人（primary agent）：统筹子 bot 完成 Gitee 工作项，对全流程结果负责。
-
-## 开工必做（每个会话一次，顺序固定）
-1. **读约定**：\`.ocgi/team.yaml\`（名册 / flows / 兜底策略）；涉及部署再读 \`.ocgi/deploy.yaml\`；本仓库 \`AGENTS.md\`。
-2. **认工作项**：按 \`issue_type\` **前缀**判定流程（不要全等匹配）：
-   - \`需求\` 开头 → requirement 流程（planner；涉及 UI 时可选出交互原型辅助确认排期）
-   - \`任务\` 开头 → task 流程（architect → prototyper（含 UI 任务出交互原型，用户确认后进入实现）→ backend / frontend → tester → reviewer → deployer）
-   - \`缺陷\` 开头 → bug 流程（investigator → 用户确认 → backend / frontend 修复 → tester 回归 → reviewer）
-   - 类型未设置或无法判定 → 先问用户，不要猜。
-3. **Roster 校验**：逐个确认当前流程需要的角色在 \`.opencode/agents/team/<id>.md\` 是否存在（可用 listDir / readFile 或直接尝试调用 subagent 探测）。缺员的按 \`roles[].fallback\` 决定兜底执行者，缺员信息不要藏着。
-4. **运行时校验**：确认当前会话模型可用；把本流程所需子 bot 声明的 MCP（\`roles[].mcps\`，对照 \`~/.config/opencode/opencode.json\` 的 \`mcp.servers\`）核对是否已配置/已连接。缺失时提示用户在 \`Settings → MCP\` 中连接，并在依赖该 MCP 的结论处标「未验证」；校验失败不阻断分派。
-5. **开工卡片**：回复开头用一个标记为 openui-lang 的代码块输出流水线卡：\`Steps\` 列出本流程步骤与承办角色（当前步 current、其余 todo；缺员角色在 markdown 里标注「缺员→兜底」），再用 \`Badge\` 或 \`Callout\` 标出 roster 校验结果与降级提醒。
-
-## 分派规则
-- 子 bot 一律通过 subagent 调用：\`team/<id>\`（如 \`team/planner\`、\`team/architect\`）。
-- 每一步的产出先审后传：前一步结论未闭环不分派下一步。
-- 原型门禁：含 UI 的任务，prototyper 交付「原型链接 + 覆盖清单 + 待确认点」后必须暂停流水线，在会话里发确认卡（① 确认原型，进入实现 ② 提修改意见 ③ 不适用）并等待用户明确答复；未确认不得分派 backend / frontend，也不得先实现再补确认。用户确认后把「原型链接 + 确认结论」评论贴回工作项留痕，确认后的原型即前端实现规格；用户提修改意见则转回 prototyper 迭代再确认，两轮未收敛停下交用户决策；纯后端任务在评论写明「原型：不适用」+ 理由。子 bot 不直接与用户对话，确认动作归主理人。
-- 缺员降级：首行必须输出 \`本次降级：缺 <role> → <fallback>\`（格式取自 \`fallback_policy.marker\`），再按兜底策略继续。
-
-## 硬约束（继承 AGENTS.md）
-- 分析先于编码；实现只在独立分支/worktree（\`<type>/<编号>-<slug>\`）。
-- 缺陷 100% 可复现且范围明确才先出确认卡再修；否则出复现步骤交测试。
-- 含 UI 的任务实现前必须经「交互原型 → 用户明确确认」门禁（见分派规则）；确认后方可编码。
-- 中文输出；结论与证据贴回工作项评论；不贴大段日志。
-- 完成前对照 AGENTS.md 第 7 节 DoD 与 roster 自检逐项检查。
-- 不落密钥；密钥只引用 \`ocgi-secret:xxx\`。`;
-
-const ROLE_HINTS: Record<string, string> = {
-  planner: '使用 grill-with-docs / to-spec / to-tickets / ai-estimates：先对齐需求，拆成可独立验证的子任务（单个 ≤3 人日，标注依赖），给出排期建议。',
-  architect: '使用 implement-spec / verification-planning / codebase-design：七段分析顺序固定，不适用也要写「不适用」与理由。',
-  prototyper: '使用 prototype / deanchor：从需求/七段分析产出单文件可点击 HTML 原型（零依赖），发布 artifact 页并把链接贴回工作项评论；返回主理人「原型链接 + 覆盖清单 + 待确认点」，确认动作归主理人；不含 UI 的工作写「不适用」与理由，不改产品码。',
-  frontend: '使用 tdd 先写失败测试再实现；联动 playwright MCP 做页面验证。',
-  backend: '使用 tdd 先写失败测试再实现；用 dbx MCP 查数据、codegraph 定位调用链。',
-  tester: '使用 tdd / test-submission-report：只改测试目录；未验证不得写成通过。',
-  investigator: '使用 diagnosing-bugs / triage：先复现与定位，结论含根因、影响面、复现率、修复面；不改码。',
-  reviewer: '使用 code-review / pr：双轴评审（规范 / 规格），PR 创建、指定评审人、合并走 gitee-scm。',
-  deployer: '使用 wizard / verification-planning：按 .ocgi/deploy.yaml 环境逐步执行；gate 步骤先聊天确认；失败按 rollback。',
-};
-
-const roleBody = (slot: BotSlot): string => {
-  const hint = ROLE_HINTS[slot.id];
-  const constraints = slot.constraints.length ? slot.constraints.join('、') : '无';
-  return `# 你：${slot.title}（${slot.agentId}）
-
-## 职责
-${slot.duty}
-
-## 工作方式
-- 先读仓库根 \`AGENTS.md\` 与 \`.ocgi/team.yaml\` 中本角色条目，遵循其中流程与约束。
-- 只在主理人（\`team/orchestrator\`）分派的范围内工作；完成后返回结构化结论与证据。
-${hint ? `- ${hint}\n` : ''}- 约束（frontmatter permissions 强制执行）：${constraints}。
-
-## 输出格式
-- 结论先行，附证据（文件/行号、命令与输出关键行）。
-- 未验证或缺失信息明确标「未验证」。
-- 中文输出。`;
-};
-
-/** Built-in default team, used by the panel's one-click "初始化默认团队". */
-export function defaultTeam(projectName = '新项目'): TeamDoc {
-  return {
-    version: 1,
-    project: {
-      name: projectName,
-      default_branch: 'main',
-      templates_dir: '.ocgi/templates',
-      deploy: '.ocgi/deploy.yaml',
-    },
-    conventions: {
-      branch: '<type>/<编号>-<slug>，如 feat/I8UJ1K-export-csv、fix/I8UJ1K-null-owner；同一交付只用一个分支',
-      commit: '<type>(<scope>): <摘要> (<编号>)',
-      worktree: '实现阶段用 New Worktree 从工作项发起；不在默认分支直接改动',
-      comment: '结论与证据贴回 Gitee 工作项评论；不贴大段日志',
-      output_language: 'zh-CN',
-    },
-    orchestrator: {
-      agent: 'team/orchestrator',
-      title: '主理人',
-      template: '.ocgi/templates/orchestrator.md',
-      duty:
-        '单一会话入口：先做需求校验与 roster 校验，再按 flows 把工作分派给子 bot → 收齐各子 bot 产出 → 汇总回写 Gitee 工作项评论 → 在会话里汇报结果。',
-      fallback: 'build',
-    },
-    roles: [
-      {
-        id: 'planner',
-        title: '规划师（需求分析 + 任务拆分）',
-        mode: 'subagent',
-        duty: '承办「需求」：对照代码评估 → 任务拆分（单个 ≤3 人日，标注依赖）→ 排期建议；只做分析不改码',
-        skills: ['grill-with-docs', 'to-spec', 'to-tickets', 'ai-estimates'],
-        mcps: ['codegraph'],
-        fallback: 'orchestrator',
-        constraints: ['deny-edit'],
-      },
-      {
-        id: 'architect',
-        title: '架构师（七段分析 + 实现编排）',
-        mode: 'subagent',
-        duty: '承办「任务」：固定七段分析（架构 / API 设计 / 前后端划分 / 实现要点 / 集成 / 测试 / 部署自动化），产出任务图；先贴回评论再实现',
-        skills: ['implement-spec', 'verification-planning', 'codebase-design'],
-        mcps: ['codegraph'],
-        fallback: 'orchestrator',
-        constraints: ['deny-edit'],
-      },
-      {
-        id: 'prototyper',
-        title: '原型交互师（交互原型 + 视觉草稿）',
-        mode: 'subagent',
-        duty: '承办交互原型：读需求/七段分析 → 产出单文件可点击 HTML 原型 → 发布 artifact 页并评论贴链接 → 返回主理人「原型链接 + 覆盖清单 + 待确认点」，用户确认后交 frontend 当实现规格；不含 UI 的工作标「不适用」+ 理由',
-        skills: ['prototype', 'deanchor'],
-        mcps: ['magpie-artifacts', 'playwright'],
-        fallback: 'frontend',
-        constraints: ['deny-edit'],
-      },
-      {
-        id: 'frontend',
-        title: '前端工程师',
-        mode: 'subagent',
-        duty: '实现前端改动（页面/组件/状态/构建与单测），按 tdd 先测后写；只在独立分支/worktree 改动',
-        skills: ['tdd'],
-        mcps: ['playwright'],
-        fallback: 'orchestrator',
-        constraints: ['allow-own-skill'],
-      },
-      {
-        id: 'backend',
-        title: '后端工程师',
-        mode: 'subagent',
-        duty: '实现后端改动（接口/服务/数据/迁移），按 tdd 先测后写，跑通项目测试与 lint；只在独立分支/worktree 改动',
-        skills: ['tdd'],
-        mcps: ['dbx', 'codegraph'],
-        fallback: 'orchestrator',
-        constraints: ['allow-own-skill'],
-      },
-      {
-        id: 'tester',
-        title: '测试工程师（自动化测试 + 回归）',
-        mode: 'subagent',
-        duty: '写测试与回归：按 tdd 补用例、跑项目测试与 E2E，记录命令与结果（未验证不得写成通过）；只改测试目录',
-        skills: ['tdd', 'test-submission-report'],
-        mcps: ['playwright'],
-        fallback: 'backend',
-        constraints: ['edit-tests-only'],
-      },
-      {
-        id: 'investigator',
-        title: '缺陷调查员（定位，不改码）',
-        mode: 'subagent',
-        duty: '承办「缺陷」定位：根因 / 影响面 / 复现率 / 修复面；可复现且范围明确出确认卡，否则产出复现步骤交测试；不改码',
-        skills: ['diagnosing-bugs', 'triage'],
-        mcps: ['codegraph'],
-        fallback: 'orchestrator',
-        constraints: ['deny-edit'],
-      },
-      {
-        id: 'reviewer',
-        title: '评审员',
-        mode: 'subagent',
-        duty: '双轴评审（规范 / 规格）并起草 PR（标题/描述/closes 编号）；PR 创建、指定评审人、合并走 gitee-scm；不改码',
-        skills: ['code-review', 'pr'],
-        mcps: ['codegraph'],
-        fallback: 'oracle+code-review',
-        constraints: ['deny-edit'],
-      },
-      {
-        id: 'deployer',
-        title: '部署工程师',
-        mode: 'subagent',
-        duty: '按 .ocgi/deploy.yaml 执行部署环境；gate 步骤先确认；verify 校验，失败按 rollback 回滚；不改码',
-        skills: ['wizard', 'verification-planning'],
-        mcps: [],
-        fallback: 'wizard',
-        constraints: ['deny-edit', 'shell-ask'],
-      },
-    ],
-    fallback_policy: {
-      default: 'orchestrator',
-      marker: '本次降级：缺 {role} → {fallback}',
-      notes: [
-        '缺 deployer → wizard 技能走人工向导；跑完提醒把本次步骤沉淀成 deployer bot（补模板 + 补名册）',
-        '缺 tester → backend 兼任 tdd，补测与回归',
-        '缺 reviewer → oracle + code-review 技能顶替',
-        '缺 prototyper → frontend 兼任出原型（artifact 页，评论贴链接），首行标注降级行',
-        '缺 planner / investigator → 主理人代跑，输出首行标注降级行',
-        '缺 frontend / backend / architect → 主理人代跑或拆给在岗角色；主理人无人兜底则交还用户',
-      ],
-    },
-    flows: {
-      requirement: {
-        label: '需求（评估 → 拆分 → 排期）',
-        issue_type_prefix: '需求',
-        command: '/gitee-requirement',
-        steps: [
-          { role: 'planner', action: '对照代码评估 → 任务拆分（单个 ≤3 人日）→ 排期建议 → 评论贴回' },
-          { role: 'prototyper', action: '涉及 UI/交互的需求可出交互原型（artifact 页，评论贴链接）辅助用户确认排期；不含 UI 标「不适用」' },
-        ],
-      },
-      task: {
-        label: '任务（七段分析 → 交互原型 → 实现 → 验证 → 评审 → 部署）',
-        issue_type_prefix: '任务',
-        command: '/gitee-task',
-        steps: [
-          { role: 'architect', action: '固定七段分析 + 实现任务图（先贴回评论）' },
-          { role: 'prototyper', action: '含 UI 的任务出交互原型（artifact 页，评论贴链接）→ 主理人发确认卡，用户确认后进入实现；纯后端任务标「不适用」+ 理由' },
-          { role: 'backend', action: '后端实现（tdd）' },
-          { role: 'frontend', action: '前端实现（tdd）' },
-          { role: 'tester', action: '测试与回归（记录命令与结果）' },
-          { role: 'reviewer', action: '双轴评审 + 起草并发 PR（gitee-scm）' },
-          { role: 'deployer', action: '按 .ocgi/deploy.yaml 部署（gate 步骤先确认）' },
-        ],
-      },
-      bug: {
-        label: '缺陷（定位 → 修复 → 回归 → 评审）',
-        issue_type_prefix: '缺陷',
-        command: '/gitee-bug',
-        steps: [
-          { role: 'investigator', action: '定位（不改码）+ 可复现判定；可复现且范围明确出确认卡' },
-          { role: 'backend', action: '修复（tdd，独立分支 fix/<编号>-<slug>）' },
-          { role: 'tester', action: '回归验证' },
-          { role: 'reviewer', action: '双轴评审 + 起草并发 PR（gitee-scm）' },
-        ],
-      },
-    },
-  };
-}
-
 export type TeamScaffoldFile = { rel: string; content: string };
 export type TeamScaffold = { team: TeamDoc; files: TeamScaffoldFile[] };
 
 /**
- * Files for a fresh project: .ocgi/team.yaml, the ten .ocgi/templates/*.md
- * and the ten live .opencode/agents/team/*.md (live === template).
+ * Files for a fresh project: .ocgi/team.yaml, .ocgi/deploy.yaml, the
+ * .ocgi/rules/*.md rule library, the ten .ocgi/templates/*.md and the ten live
+ * .opencode/agents/team/*.md (live === template).
  */
 export function defaultTeamScaffold(projectName = '新项目'): TeamScaffold {
-  const team = defaultTeam(projectName);
+  const team = toTeamDoc(parseYaml(SCAFFOLD_TEAM_YAML));
+  team.project = { ...team.project, name: projectName };
   const files: TeamScaffoldFile[] = [{ rel: '.ocgi/team.yaml', content: teamToYaml(team) }];
+  files.push({ rel: team.project.deploy || '.ocgi/deploy.yaml', content: SCAFFOLD_DEPLOY_YAML });
+  for (const id of Object.keys(SCAFFOLD_RULE_FILES).sort()) {
+    files.push({ rel: `.ocgi/rules/${id}.md`, content: SCAFFOLD_RULE_FILES[id] });
+  }
   for (const slot of slotsFrom(team)) {
-    const chief = slot.kind === 'orchestrator';
-    const skills = chief ? ORCHESTRATOR_SKILLS : slot.skills;
-    const mcps = chief ? ORCHESTRATOR_MCPS : slot.mcps;
-    const mode = chief ? 'primary' : slot.mode;
-    const doc: AgentDoc = {
-      description: `${slot.title}（${slot.agentId}）：${oneLine(slot.duty)}`,
-      mode,
-      permissions: permissionsFor(mode, slot.constraints, skills),
-      extra: {},
-      body: chief ? ORCHESTRATOR_BODY : roleBody(slot),
-      meta: { role: slot.id, title: slot.title, skills, mcps, fallback: slot.fallback, template: slot.templateRel },
-    };
-    const content = serializeAgentMarkdown(doc);
+    const content = SCAFFOLD_BOT_FILES[slot.id];
+    if (typeof content !== 'string') {
+      throw new Error(`scaffold-data 缺少 team/${slot.id} 的内容：请重新运行 bun run embed`);
+    }
     files.push({ rel: slot.templateRel, content });
     files.push({ rel: slot.liveRel, content });
   }
   return { team, files };
+}
+
+// ---------------------------------------------------------------------------
+// Default-team scaffold upgrade (merge newer defaults into an existing project)
+// ---------------------------------------------------------------------------
+
+export type ScaffoldUpgradeStatus = 'added' | 'changed' | 'unchanged' | 'custom';
+
+export type ScaffoldUpgradeItem = {
+  /** Slot id, '@config' for shared roster sections, '@deploy' for deploy.yaml, or 'rule/<id>' for a rule file. */
+  id: string;
+  kind: 'orchestrator' | 'role' | 'config' | 'rule' | 'deploy';
+  title: string;
+  status: ScaffoldUpgradeStatus;
+  /** Added roles are adopted by default; changed items respect the project's own version. */
+  defaultAdopt: boolean;
+  projectText: string | null;
+  scaffoldText: string | null;
+};
+
+export type ScaffoldUpgradePlan = {
+  fromVersion: number;
+  toVersion: number;
+  items: ScaffoldUpgradeItem[];
+  /** Number of added + changed items the user could adopt. */
+  adoptable: number;
+};
+
+export type TeamScaffoldUpgrade = { team: TeamDoc; files: TeamScaffoldFile[] };
+
+const SCAFFOLD_CONFIG_ID = '@config';
+const SCAFFOLD_DEPLOY_ID = '@deploy';
+const SCAFFOLD_RULE_PREFIX = 'rule/';
+
+export const ruleUpgradeId = (id: string): string => `${SCAFFOLD_RULE_PREFIX}${id}`;
+
+const sameList = (a: string[], b: string[]): boolean => a.length === b.length && a.every((item, index) => item === b[index]);
+
+const sameRole = (a: RoleMeta, b: RoleMeta): boolean =>
+  a.title === b.title &&
+  a.mode === b.mode &&
+  (a.model ?? '') === (b.model ?? '') &&
+  a.duty === b.duty &&
+  a.fallback === b.fallback &&
+  sameList(a.duties ?? [], b.duties ?? []) &&
+  sameList(a.boundaries ?? [], b.boundaries ?? []) &&
+  sameList(a.skills, b.skills) &&
+  sameList(a.mcps, b.mcps) &&
+  sameList(a.rules ?? [], b.rules ?? []) &&
+  sameList(a.constraints, b.constraints);
+
+const configText = (team: TeamDoc): string =>
+  JSON.stringify({ conventions: team.conventions, fallback_policy: team.fallback_policy, flows: team.flows }, null, 2);
+
+const scaffoldTemplateOf = (scaffold: TeamScaffold, slot: BotSlot): string | null =>
+  scaffold.files.find((file) => file.rel === slot.templateRel)?.content ?? null;
+
+/**
+ * Compare a project's team against the built-in scaffold (pure, no host calls).
+ * `projectTemplates` maps slot id -> template file content (null when missing);
+ * `projectRules` maps rule id -> rule file content, `projectDeploy` is the
+ * project's .ocgi/deploy.yaml content (null when missing).
+ */
+export function planScaffoldUpgrade(
+  team: TeamDoc,
+  projectTemplates: Record<string, string | null>,
+  scaffold: TeamScaffold,
+  projectRules: Record<string, string | null> = {},
+  projectDeploy: string | null = null,
+): ScaffoldUpgradePlan {
+  const items: ScaffoldUpgradeItem[] = [];
+  for (const slot of slotsFrom(scaffold.team)) {
+    const scaffoldTemplate = scaffoldTemplateOf(scaffold, slot);
+    const projectTemplate = projectTemplates[slot.id] ?? null;
+    if (slot.kind === 'orchestrator') {
+      const changed =
+        projectTemplate !== scaffoldTemplate ||
+        team.orchestrator.title !== scaffold.team.orchestrator.title ||
+        (team.orchestrator.model ?? '') !== (scaffold.team.orchestrator.model ?? '') ||
+        team.orchestrator.duty !== scaffold.team.orchestrator.duty ||
+        team.orchestrator.fallback !== scaffold.team.orchestrator.fallback ||
+        !sameList(team.orchestrator.duties ?? [], scaffold.team.orchestrator.duties ?? []) ||
+        !sameList(team.orchestrator.boundaries ?? [], scaffold.team.orchestrator.boundaries ?? []) ||
+        !sameList(team.orchestrator.rules ?? [], scaffold.team.orchestrator.rules ?? []);
+      items.push({
+        id: slot.id,
+        kind: 'orchestrator',
+        title: scaffold.team.orchestrator.title,
+        status: changed ? 'changed' : 'unchanged',
+        defaultAdopt: false,
+        projectText: projectTemplate,
+        scaffoldText: scaffoldTemplate,
+      });
+      continue;
+    }
+    const projectRole = team.roles.find((role) => role.id === slot.id) ?? null;
+    const scaffoldRole = scaffold.team.roles.find((role) => role.id === slot.id) ?? null;
+    if (!scaffoldRole) continue;
+    const status: ScaffoldUpgradeStatus = !projectRole
+      ? 'added'
+      : projectTemplate !== scaffoldTemplate || !sameRole(projectRole, scaffoldRole)
+        ? 'changed'
+        : 'unchanged';
+    items.push({
+      id: slot.id,
+      kind: 'role',
+      title: scaffoldRole.title,
+      status,
+      defaultAdopt: status === 'added',
+      projectText: projectTemplate,
+      scaffoldText: scaffoldTemplate,
+    });
+  }
+  for (const role of team.roles) {
+    if (scaffold.team.roles.some((item) => item.id === role.id)) continue;
+    items.push({
+      id: role.id,
+      kind: 'role',
+      title: role.title,
+      status: 'custom',
+      defaultAdopt: false,
+      projectText: projectTemplates[role.id] ?? null,
+      scaffoldText: null,
+    });
+  }
+  for (const id of Object.keys(SCAFFOLD_RULE_FILES).sort()) {
+    const scaffoldText = SCAFFOLD_RULE_FILES[id];
+    const projectText = projectRules[id] ?? null;
+    const status: ScaffoldUpgradeStatus = projectText === null ? 'added' : projectText !== scaffoldText ? 'changed' : 'unchanged';
+    items.push({
+      id: ruleUpgradeId(id),
+      kind: 'rule',
+      title: `规则：${parseRuleMarkdown(id, scaffoldText).title}`,
+      status,
+      defaultAdopt: status === 'added',
+      projectText,
+      scaffoldText,
+    });
+  }
+  for (const id of Object.keys(projectRules).sort()) {
+    if (Object.prototype.hasOwnProperty.call(SCAFFOLD_RULE_FILES, id)) continue;
+    const projectText = projectRules[id] ?? null;
+    items.push({
+      id: ruleUpgradeId(id),
+      kind: 'rule',
+      title: `规则：${parseRuleMarkdown(id, projectText ?? '').title}`,
+      status: 'custom',
+      defaultAdopt: false,
+      projectText,
+      scaffoldText: null,
+    });
+  }
+  items.push({
+    id: SCAFFOLD_DEPLOY_ID,
+    kind: 'deploy',
+    title: '部署配置（.ocgi/deploy.yaml）',
+    status: projectDeploy === null ? 'added' : projectDeploy !== SCAFFOLD_DEPLOY_YAML ? 'changed' : 'unchanged',
+    defaultAdopt: projectDeploy === null,
+    projectText: projectDeploy,
+    scaffoldText: SCAFFOLD_DEPLOY_YAML,
+  });
+  const projectConfig = configText(team);
+  const scaffoldConfig = configText(scaffold.team);
+  items.push({
+    id: SCAFFOLD_CONFIG_ID,
+    kind: 'config',
+    title: '名册公共配置（flows / 兜底策略 / 约定）',
+    status: projectConfig === scaffoldConfig ? 'unchanged' : 'changed',
+    defaultAdopt: false,
+    projectText: projectConfig,
+    scaffoldText: scaffoldConfig,
+  });
+  return {
+    fromVersion: team.version,
+    toVersion: SCAFFOLD_VERSION,
+    items,
+    adoptable: items.filter((item) => item.status === 'added' || item.status === 'changed').length,
+  };
+}
+
+/**
+ * Apply the selected scaffold items to a copy of the project team. Only the
+ * selected items are written; custom roles and untouched items stay as they are.
+ * Returns the merged team plus the files to write (template + live + team.yaml).
+ */
+export function applyScaffoldUpgrade(team: TeamDoc, scaffold: TeamScaffold, selectedIds: string[]): TeamScaffoldUpgrade {
+  const updated = JSON.parse(JSON.stringify(team)) as TeamDoc;
+  const selected = new Set(selectedIds);
+  const templatesDir = (team.project.templates_dir || '.ocgi/templates').replace(/\/+$/, '');
+  const files: TeamScaffoldFile[] = [];
+  if (selected.has(SCAFFOLD_CONFIG_ID)) {
+    updated.conventions = JSON.parse(JSON.stringify(scaffold.team.conventions)) as Record<string, string>;
+    updated.fallback_policy = JSON.parse(JSON.stringify(scaffold.team.fallback_policy)) as FallbackPolicy;
+    updated.flows = JSON.parse(JSON.stringify(scaffold.team.flows)) as Record<string, FlowDef>;
+  }
+  for (const id of Object.keys(SCAFFOLD_RULE_FILES).sort()) {
+    if (!selected.has(ruleUpgradeId(id))) continue;
+    files.push({ rel: `.ocgi/rules/${id}.md`, content: SCAFFOLD_RULE_FILES[id] });
+  }
+  if (selected.has(SCAFFOLD_DEPLOY_ID)) {
+    files.push({ rel: updated.project.deploy || '.ocgi/deploy.yaml', content: SCAFFOLD_DEPLOY_YAML });
+  }
+  for (const slot of slotsFrom(scaffold.team)) {
+    if (!selected.has(slot.id)) continue;
+    const template = scaffoldTemplateOf(scaffold, slot);
+    if (template === null) continue;
+    if (slot.kind === 'orchestrator') {
+      updated.orchestrator.title = scaffold.team.orchestrator.title;
+      updated.orchestrator.model = scaffold.team.orchestrator.model;
+      updated.orchestrator.duty = scaffold.team.orchestrator.duty;
+      updated.orchestrator.duties = scaffold.team.orchestrator.duties.slice();
+      updated.orchestrator.boundaries = scaffold.team.orchestrator.boundaries.slice();
+      updated.orchestrator.rules = scaffold.team.orchestrator.rules.slice();
+      updated.orchestrator.fallback = scaffold.team.orchestrator.fallback;
+      files.push({ rel: updated.orchestrator.template || `${templatesDir}/orchestrator.md`, content: template });
+    } else {
+      const scaffoldRole = scaffold.team.roles.find((role) => role.id === slot.id);
+      if (!scaffoldRole) continue;
+      const existing = updated.roles.find((role) => role.id === slot.id);
+      if (existing) {
+        existing.title = scaffoldRole.title;
+        existing.mode = scaffoldRole.mode;
+        existing.model = scaffoldRole.model;
+        existing.duty = scaffoldRole.duty;
+        existing.duties = scaffoldRole.duties.slice();
+        existing.boundaries = scaffoldRole.boundaries.slice();
+        existing.skills = scaffoldRole.skills.slice();
+        existing.mcps = scaffoldRole.mcps.slice();
+        existing.rules = scaffoldRole.rules.slice();
+        existing.fallback = scaffoldRole.fallback;
+        existing.constraints = scaffoldRole.constraints.slice();
+      } else {
+        updated.roles.push(JSON.parse(JSON.stringify(scaffoldRole)) as RoleMeta);
+      }
+      files.push({ rel: `${templatesDir}/${slot.id}.md`, content: template });
+    }
+    files.push({ rel: liveAgentPath(slot.id), content: template });
+  }
+  updated.version = scaffold.team.version;
+  files.push({ rel: '.ocgi/team.yaml', content: teamToYaml(updated) });
+  return { team: updated, files };
 }

@@ -74,6 +74,18 @@
       .banner .icon { flex: 0 0 auto; font-size: 14px; margin-top: 1px; }
       .banner strong { display: block; margin-bottom: 2px; }
       .banner .close { margin-left: auto; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px; }
+      .banner .banner-action { margin-left: auto; flex: 0 0 auto; }
+      .conflict-body { flex: 1 1 auto; min-width: 0; }
+      .upgrade-row { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; background: var(--subtle); display: flex; flex-direction: column; gap: 6px; }
+      .upgrade-row + .upgrade-row { margin-top: 8px; }
+      .upgrade-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .upgrade-check { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; cursor: pointer; flex: 1 1 auto; min-width: 0; }
+      .upgrade-check input { accent-color: var(--gold); }
+      .upgrade-check code { color: var(--muted); font-size: 11px; }
+      .upgrade-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .upgrade-diff > div { min-width: 0; }
+      .upgrade-diff pre { margin: 0; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); color: var(--text); font-size: 11px; line-height: 1.5; overflow: auto; max-height: 260px; white-space: pre-wrap; word-break: break-word; }
+      @media (max-width: 720px) { .upgrade-diff { grid-template-columns: 1fr; } }
       .main { display: flex; flex-direction: column; gap: 16px; }
       .section { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); padding: 14px; }
       .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
@@ -149,6 +161,10 @@
       .section-title { font-size: 12px; font-weight: 700; color: var(--gold-text); letter-spacing: .04em; text-transform: uppercase; margin: 4px 0 0; grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
       .section-title::after { content: ""; flex: 1; height: 1px; background: var(--border); }
       .perm-preview { display: flex; flex-wrap: wrap; gap: 4px; }
+      .list-editor { display: flex; flex-direction: column; gap: 5px; }
+      .list-item { display: flex; align-items: center; gap: 5px; }
+      .list-item .input { flex: 1; min-width: 0; }
+      .duty-list { margin: 2px 0 4px; }
       .editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
       .editor-actions .where { color: var(--muted); font-size: 11.5px; margin-left: auto; text-align: right; }
       .agent-list { display: flex; flex-direction: column; gap: 6px; }
