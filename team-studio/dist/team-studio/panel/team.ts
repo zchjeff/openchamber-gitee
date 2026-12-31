@@ -761,3 +761,266 @@ export function agentSummary(markdown: string | null): { description: string; mo
   if (!fm) return { description: '', mode: '' };
   return { description: str(fm.data.description), mode: str(fm.data.mode) };
 }
+
+const ORCHESTRATOR_SKILLS = ['software-factory', 'ask-matt', 'implement-spec', 'retro', 'triage'];
+const ORCHESTRATOR_MCPS = ['codegraph'];
+
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+const ORCHESTRATOR_BODY = `# 你：主理人（team/orchestrator）
+
+你是本项目的主理人（primary agent）：统筹子 bot 完成 Gitee 工作项，对全流程结果负责。
+
+## 开工必做（每个会话一次，顺序固定）
+1. **读约定**：\`.ocgi/team.yaml\`（名册 / flows / 兜底策略）；涉及部署再读 \`.ocgi/deploy.yaml\`；本仓库 \`AGENTS.md\`。
+2. **认工作项**：按 \`issue_type\` **前缀**判定流程（不要全等匹配）：
+   - \`需求\` 开头 → requirement 流程（planner；涉及 UI 时可选出交互原型辅助确认排期）
+   - \`任务\` 开头 → task 流程（architect → prototyper（含 UI 任务出交互原型，用户确认后进入实现）→ backend / frontend → tester → reviewer → deployer）
+   - \`缺陷\` 开头 → bug 流程（investigator → 用户确认 → backend / frontend 修复 → tester 回归 → reviewer）
+   - 类型未设置或无法判定 → 先问用户，不要猜。
+3. **Roster 校验**：逐个确认当前流程需要的角色在 \`.opencode/agents/team/<id>.md\` 是否存在（可用 listDir / readFile 或直接尝试调用 subagent 探测）。缺员的按 \`roles[].fallback\` 决定兜底执行者，缺员信息不要藏着。
+4. **运行时校验**：确认当前会话模型可用；把本流程所需子 bot 声明的 MCP（\`roles[].mcps\`，对照 \`~/.config/opencode/opencode.json\` 的 \`mcp.servers\`）核对是否已配置/已连接。缺失时提示用户在 \`Settings → MCP\` 中连接，并在依赖该 MCP 的结论处标「未验证」；校验失败不阻断分派。
+5. **开工卡片**：回复开头用一个标记为 openui-lang 的代码块输出流水线卡：\`Steps\` 列出本流程步骤与承办角色（当前步 current、其余 todo；缺员角色在 markdown 里标注「缺员→兜底」），再用 \`Badge\` 或 \`Callout\` 标出 roster 校验结果与降级提醒。
+
+## 分派规则
+- 子 bot 一律通过 subagent 调用：\`team/<id>\`（如 \`team/planner\`、\`team/architect\`）。
+- 每一步的产出先审后传：前一步结论未闭环不分派下一步。
+- 原型门禁：含 UI 的任务，prototyper 交付「原型链接 + 覆盖清单 + 待确认点」后必须暂停流水线，在会话里发确认卡（① 确认原型，进入实现 ② 提修改意见 ③ 不适用）并等待用户明确答复；未确认不得分派 backend / frontend，也不得先实现再补确认。用户确认后把「原型链接 + 确认结论」评论贴回工作项留痕，确认后的原型即前端实现规格；用户提修改意见则转回 prototyper 迭代再确认，两轮未收敛停下交用户决策；纯后端任务在评论写明「原型：不适用」+ 理由。子 bot 不直接与用户对话，确认动作归主理人。
+- 缺员降级：首行必须输出 \`本次降级：缺 <role> → <fallback>\`（格式取自 \`fallback_policy.marker\`），再按兜底策略继续。
+
+## 硬约束（继承 AGENTS.md）
+- 分析先于编码；实现只在独立分支/worktree（\`<type>/<编号>-<slug>\`）。
+- 缺陷 100% 可复现且范围明确才先出确认卡再修；否则出复现步骤交测试。
+- 含 UI 的任务实现前必须经「交互原型 → 用户明确确认」门禁（见分派规则）；确认后方可编码。
+- 中文输出；结论与证据贴回工作项评论；不贴大段日志。
+- 完成前对照 AGENTS.md 第 7 节 DoD 与 roster 自检逐项检查。
+- 不落密钥；密钥只引用 \`ocgi-secret:xxx\`。`;
+
+const ROLE_HINTS: Record<string, string> = {
+  planner: '使用 grill-with-docs / to-spec / to-tickets / ai-estimates：先对齐需求，拆成可独立验证的子任务（单个 ≤3 人日，标注依赖），给出排期建议。',
+  architect: '使用 implement-spec / verification-planning / codebase-design：七段分析顺序固定，不适用也要写「不适用」与理由。',
+  prototyper: '使用 prototype / deanchor：从需求/七段分析产出单文件可点击 HTML 原型（零依赖），发布 artifact 页并把链接贴回工作项评论；返回主理人「原型链接 + 覆盖清单 + 待确认点」，确认动作归主理人；不含 UI 的工作写「不适用」与理由，不改产品码。',
+  frontend: '使用 tdd 先写失败测试再实现；联动 playwright MCP 做页面验证。',
+  backend: '使用 tdd 先写失败测试再实现；用 dbx MCP 查数据、codegraph 定位调用链。',
+  tester: '使用 tdd / test-submission-report：只改测试目录；未验证不得写成通过。',
+  investigator: '使用 diagnosing-bugs / triage：先复现与定位，结论含根因、影响面、复现率、修复面；不改码。',
+  reviewer: '使用 code-review / pr：双轴评审（规范 / 规格），PR 创建、指定评审人、合并走 gitee-scm。',
+  deployer: '使用 wizard / verification-planning：按 .ocgi/deploy.yaml 环境逐步执行；gate 步骤先聊天确认；失败按 rollback。',
+};
+
+const roleBody = (slot: BotSlot): string => {
+  const hint = ROLE_HINTS[slot.id];
+  const constraints = slot.constraints.length ? slot.constraints.join('、') : '无';
+  return `# 你：${slot.title}（${slot.agentId}）
+
+## 职责
+${slot.duty}
+
+## 工作方式
+- 先读仓库根 \`AGENTS.md\` 与 \`.ocgi/team.yaml\` 中本角色条目，遵循其中流程与约束。
+- 只在主理人（\`team/orchestrator\`）分派的范围内工作；完成后返回结构化结论与证据。
+${hint ? `- ${hint}\n` : ''}- 约束（frontmatter permissions 强制执行）：${constraints}。
+
+## 输出格式
+- 结论先行，附证据（文件/行号、命令与输出关键行）。
+- 未验证或缺失信息明确标「未验证」。
+- 中文输出。`;
+};
+
+/** Built-in default team, used by the panel's one-click "初始化默认团队". */
+export function defaultTeam(projectName = '新项目'): TeamDoc {
+  return {
+    version: 1,
+    project: {
+      name: projectName,
+      default_branch: 'main',
+      templates_dir: '.ocgi/templates',
+      deploy: '.ocgi/deploy.yaml',
+    },
+    conventions: {
+      branch: '<type>/<编号>-<slug>，如 feat/I8UJ1K-export-csv、fix/I8UJ1K-null-owner；同一交付只用一个分支',
+      commit: '<type>(<scope>): <摘要> (<编号>)',
+      worktree: '实现阶段用 New Worktree 从工作项发起；不在默认分支直接改动',
+      comment: '结论与证据贴回 Gitee 工作项评论；不贴大段日志',
+      output_language: 'zh-CN',
+    },
+    orchestrator: {
+      agent: 'team/orchestrator',
+      title: '主理人',
+      template: '.ocgi/templates/orchestrator.md',
+      duty:
+        '单一会话入口：先做需求校验与 roster 校验，再按 flows 把工作分派给子 bot → 收齐各子 bot 产出 → 汇总回写 Gitee 工作项评论 → 在会话里汇报结果。',
+      fallback: 'build',
+    },
+    roles: [
+      {
+        id: 'planner',
+        title: '规划师（需求分析 + 任务拆分）',
+        mode: 'subagent',
+        duty: '承办「需求」：对照代码评估 → 任务拆分（单个 ≤3 人日，标注依赖）→ 排期建议；只做分析不改码',
+        skills: ['grill-with-docs', 'to-spec', 'to-tickets', 'ai-estimates'],
+        mcps: ['codegraph'],
+        fallback: 'orchestrator',
+        constraints: ['deny-edit'],
+      },
+      {
+        id: 'architect',
+        title: '架构师（七段分析 + 实现编排）',
+        mode: 'subagent',
+        duty: '承办「任务」：固定七段分析（架构 / API 设计 / 前后端划分 / 实现要点 / 集成 / 测试 / 部署自动化），产出任务图；先贴回评论再实现',
+        skills: ['implement-spec', 'verification-planning', 'codebase-design'],
+        mcps: ['codegraph'],
+        fallback: 'orchestrator',
+        constraints: ['deny-edit'],
+      },
+      {
+        id: 'prototyper',
+        title: '原型交互师（交互原型 + 视觉草稿）',
+        mode: 'subagent',
+        duty: '承办交互原型：读需求/七段分析 → 产出单文件可点击 HTML 原型 → 发布 artifact 页并评论贴链接 → 返回主理人「原型链接 + 覆盖清单 + 待确认点」，用户确认后交 frontend 当实现规格；不含 UI 的工作标「不适用」+ 理由',
+        skills: ['prototype', 'deanchor'],
+        mcps: ['magpie-artifacts', 'playwright'],
+        fallback: 'frontend',
+        constraints: ['deny-edit'],
+      },
+      {
+        id: 'frontend',
+        title: '前端工程师',
+        mode: 'subagent',
+        duty: '实现前端改动（页面/组件/状态/构建与单测），按 tdd 先测后写；只在独立分支/worktree 改动',
+        skills: ['tdd'],
+        mcps: ['playwright'],
+        fallback: 'orchestrator',
+        constraints: ['allow-own-skill'],
+      },
+      {
+        id: 'backend',
+        title: '后端工程师',
+        mode: 'subagent',
+        duty: '实现后端改动（接口/服务/数据/迁移），按 tdd 先测后写，跑通项目测试与 lint；只在独立分支/worktree 改动',
+        skills: ['tdd'],
+        mcps: ['dbx', 'codegraph'],
+        fallback: 'orchestrator',
+        constraints: ['allow-own-skill'],
+      },
+      {
+        id: 'tester',
+        title: '测试工程师（自动化测试 + 回归）',
+        mode: 'subagent',
+        duty: '写测试与回归：按 tdd 补用例、跑项目测试与 E2E，记录命令与结果（未验证不得写成通过）；只改测试目录',
+        skills: ['tdd', 'test-submission-report'],
+        mcps: ['playwright'],
+        fallback: 'backend',
+        constraints: ['edit-tests-only'],
+      },
+      {
+        id: 'investigator',
+        title: '缺陷调查员（定位，不改码）',
+        mode: 'subagent',
+        duty: '承办「缺陷」定位：根因 / 影响面 / 复现率 / 修复面；可复现且范围明确出确认卡，否则产出复现步骤交测试；不改码',
+        skills: ['diagnosing-bugs', 'triage'],
+        mcps: ['codegraph'],
+        fallback: 'orchestrator',
+        constraints: ['deny-edit'],
+      },
+      {
+        id: 'reviewer',
+        title: '评审员',
+        mode: 'subagent',
+        duty: '双轴评审（规范 / 规格）并起草 PR（标题/描述/closes 编号）；PR 创建、指定评审人、合并走 gitee-scm；不改码',
+        skills: ['code-review', 'pr'],
+        mcps: ['codegraph'],
+        fallback: 'oracle+code-review',
+        constraints: ['deny-edit'],
+      },
+      {
+        id: 'deployer',
+        title: '部署工程师',
+        mode: 'subagent',
+        duty: '按 .ocgi/deploy.yaml 执行部署环境；gate 步骤先确认；verify 校验，失败按 rollback 回滚；不改码',
+        skills: ['wizard', 'verification-planning'],
+        mcps: [],
+        fallback: 'wizard',
+        constraints: ['deny-edit', 'shell-ask'],
+      },
+    ],
+    fallback_policy: {
+      default: 'orchestrator',
+      marker: '本次降级：缺 {role} → {fallback}',
+      notes: [
+        '缺 deployer → wizard 技能走人工向导；跑完提醒把本次步骤沉淀成 deployer bot（补模板 + 补名册）',
+        '缺 tester → backend 兼任 tdd，补测与回归',
+        '缺 reviewer → oracle + code-review 技能顶替',
+        '缺 prototyper → frontend 兼任出原型（artifact 页，评论贴链接），首行标注降级行',
+        '缺 planner / investigator → 主理人代跑，输出首行标注降级行',
+        '缺 frontend / backend / architect → 主理人代跑或拆给在岗角色；主理人无人兜底则交还用户',
+      ],
+    },
+    flows: {
+      requirement: {
+        label: '需求（评估 → 拆分 → 排期）',
+        issue_type_prefix: '需求',
+        command: '/gitee-requirement',
+        steps: [
+          { role: 'planner', action: '对照代码评估 → 任务拆分（单个 ≤3 人日）→ 排期建议 → 评论贴回' },
+          { role: 'prototyper', action: '涉及 UI/交互的需求可出交互原型（artifact 页，评论贴链接）辅助用户确认排期；不含 UI 标「不适用」' },
+        ],
+      },
+      task: {
+        label: '任务（七段分析 → 交互原型 → 实现 → 验证 → 评审 → 部署）',
+        issue_type_prefix: '任务',
+        command: '/gitee-task',
+        steps: [
+          { role: 'architect', action: '固定七段分析 + 实现任务图（先贴回评论）' },
+          { role: 'prototyper', action: '含 UI 的任务出交互原型（artifact 页，评论贴链接）→ 主理人发确认卡，用户确认后进入实现；纯后端任务标「不适用」+ 理由' },
+          { role: 'backend', action: '后端实现（tdd）' },
+          { role: 'frontend', action: '前端实现（tdd）' },
+          { role: 'tester', action: '测试与回归（记录命令与结果）' },
+          { role: 'reviewer', action: '双轴评审 + 起草并发 PR（gitee-scm）' },
+          { role: 'deployer', action: '按 .ocgi/deploy.yaml 部署（gate 步骤先确认）' },
+        ],
+      },
+      bug: {
+        label: '缺陷（定位 → 修复 → 回归 → 评审）',
+        issue_type_prefix: '缺陷',
+        command: '/gitee-bug',
+        steps: [
+          { role: 'investigator', action: '定位（不改码）+ 可复现判定；可复现且范围明确出确认卡' },
+          { role: 'backend', action: '修复（tdd，独立分支 fix/<编号>-<slug>）' },
+          { role: 'tester', action: '回归验证' },
+          { role: 'reviewer', action: '双轴评审 + 起草并发 PR（gitee-scm）' },
+        ],
+      },
+    },
+  };
+}
+
+export type TeamScaffoldFile = { rel: string; content: string };
+export type TeamScaffold = { team: TeamDoc; files: TeamScaffoldFile[] };
+
+/**
+ * Files for a fresh project: .ocgi/team.yaml, the ten .ocgi/templates/*.md
+ * and the ten live .opencode/agents/team/*.md (live === template).
+ */
+export function defaultTeamScaffold(projectName = '新项目'): TeamScaffold {
+  const team = defaultTeam(projectName);
+  const files: TeamScaffoldFile[] = [{ rel: '.ocgi/team.yaml', content: teamToYaml(team) }];
+  for (const slot of slotsFrom(team)) {
+    const chief = slot.kind === 'orchestrator';
+    const skills = chief ? ORCHESTRATOR_SKILLS : slot.skills;
+    const mcps = chief ? ORCHESTRATOR_MCPS : slot.mcps;
+    const mode = chief ? 'primary' : slot.mode;
+    const doc: AgentDoc = {
+      description: `${slot.title}（${slot.agentId}）：${oneLine(slot.duty)}`,
+      mode,
+      permissions: permissionsFor(mode, slot.constraints, skills),
+      extra: {},
+      body: chief ? ORCHESTRATOR_BODY : roleBody(slot),
+      meta: { role: slot.id, title: slot.title, skills, mcps, fallback: slot.fallback, template: slot.templateRel },
+    };
+    const content = serializeAgentMarkdown(doc);
+    files.push({ rel: slot.templateRel, content });
+    files.push({ rel: slot.liveRel, content });
+  }
+  return { team, files };
+}

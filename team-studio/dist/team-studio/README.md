@@ -17,6 +17,8 @@ OpenChamber 面板扩展：管理 `.ocgi` 主理人团队的**名册、bot 编�
 | **B 编辑** | 选中的 bot：运行文件（没有则模板）解析出的 agent markdown | 表单编辑标题、模式、描述、职责、技能、MCP、兜底、约束（代码编辑权限 / shell 逐次确认 / 仅放行本角色技能）、系统提示词 body；实时预览由约束推导出的 `permissions`；保存写回 3 个文件；「重置」丢弃未保存修改 |
 | **C 资源** | `~/.config/opencode/opencode.json(c)`（`model`、`mcp.servers`）、`~/.config/opencode/skills`、项目 `.opencode/skills`、`~/.config/opencode/agents`、项目 `.opencode/agents`、在岗的 `team/*` bot | 展示模型、MCP 服务（及绑定它的角色）、技能（来源 global/project 与绑定角色数）、子代理 agents（含 mode 与 description）；读取失败只给提示不阻断团队页签 |
 
+**新项目一键初始化**：项目还没有 `.ocgi/team.yaml` 时，空态卡提供「初始化默认团队」按钮 —— 写入 `.ocgi/team.yaml`（主理人 + 9 个角色、三条 flows、兜底策略）、`.ocgi/templates/*.md`（10 个通用模板）与 `.opencode/agents/team/*.md`（10 个运行文件），共 21 个文件，立即可用（OpenCode 热加载）。`project.name` 取当前项目目录名。默认团队是通用的（不绑定具体仓库的命令/端口），`.ocgi/deploy.yaml` 需按项目补充。
+
 ## 读写规则
 
 面板只通过宿主文件 API 访问（`readFile / writeFile / stat / listDir`）：
@@ -44,7 +46,7 @@ frontmatter 的 `permissions` 由约束推导（规则从上往下，末条匹�
 
 ## 与 .ocgi 约定层的关系
 
-- `.ocgi/team.yaml` 是名册与流程映射的事实来源；`orchestrator` 段 + `roles`（8 个）+ `flows`（需求 / 任务 / 缺陷）+ `fallback_policy` 由面板解析校验。
+- `.ocgi/team.yaml` 是名册与流程映射的事实来源；`orchestrator` 段 + `roles`（9 个）+ `flows`（需求 / 任务 / 缺陷）+ `fallback_policy` 由面板解析校验。
 - 运行层 agent ID：`.opencode/agents/team/<id>.md` → `team/<id>`，主理人为 `team/orchestrator`。
 - 目前只能编辑名册里已有的角色（主理人 + `roles`）；不支持在面板里新增/删除任意角色（可手改 team.yaml 与模板后点「刷新」）。
 - 与 `gitee-tracker` 的整合靠约定层：同一份 `.ocgi/team.yaml` + 项目根 `AGENTS.md`（P3 会给三条流程标注承办角色）+ 命令模板；扩展之间不互调 service。

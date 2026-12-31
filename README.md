@@ -109,7 +109,7 @@ cd gitee-scm && bun run build && bun run typecheck && bun test test/ && bun run 
 cd team-studio && bun run build && bun test test/ && bun run package
 ```
 
-最近一次全量自测结果（`bash scripts/build-all.sh`）：`gitee-tracker` 51 pass / 0 fail / 280 expects（2 文件）；`gitee-scm` 38 pass / 0 fail / 126 expects（2 文件）；`tsc --noEmit` 无错误；两扩展打包与一致性检查通过。
+最近一次全量自测结果（`bash scripts/build-all.sh`）：`gitee-tracker` 66 pass / 0 fail / 471 expects（4 文件）；`gitee-scm` 38 pass / 0 fail / 126 expects（2 文件）；`team-studio` 30 pass / 0 fail / 250 expects（4 文件）；`tsc --noEmit` 无错误；三扩展打包与一致性检查通过。
 
 ### 安装扩展（Settings → Extensions，本地文件夹 + 批准权限）
 
@@ -157,15 +157,15 @@ cd team-studio && bun run build && bun test test/ && bun run package
 ### 需求（`issue_type` 前缀「需求」）
 
 - **入口**：Source Board（Issues and PRs）Tracker 列表选中需求 → `New session in worktree…`；或 Workflow 面板 **A 需求** 页签；或 `/gitee-requirement <编号>`。
-- **步骤**：① 对照现有代码评估（影响范围 / 可复用 / 风险 / 依赖）→ ② 任务拆分（子任务表，单任务 ≤3 人日，写前置依赖编号）→ ③ 排期建议（执行顺序、日期区间、总人日与假设）→ ④ 把三部分作为**一条评论**贴回原需求（Workflow 面板点「以评论贴回 Gitee」，或代理按 `AGENTS.md` 模板回帖），不改需求正文、不擅自改状态。
+- **步骤**：① 对照现有代码评估（影响范围 / 可复用 / 风险 / 依赖）→ ② 任务拆分（子任务表，单任务 ≤3 人日，写前置依赖编号）→ ③ 排期建议（执行顺序、日期区间、总人日与假设）→ ④ 把三部分作为**一条评论**贴回原需求（Workflow 面板点「以评论贴回 Gitee」，或代理按 `AGENTS.md` 模板回帖），不改需求正文、不擅自改状态 → ⑤（可选，涉及 UI/交互时）原型交互师出交互原型（artifact 页链接贴回评论），辅助用户确认排期。
 - **门禁**：只分析不写代码；等用户确认排期后，才从需求用 `New Worktree` 发起实现（见「任务」与分支约定）。
 - **子任务创建（需最小 `issues` 写权限令牌）**：拆分后点面板「自动建子任务（parent_id）」，服务路由 `POST /workflow/children` 在原需求下逐个创建子任务（`parent_id` 关联父级，`issue_type` 默认沿用「任务」）并把创建结果拼进评论贴回；企业工作项没有创建接口（`CREATE_UNSUPPORTED`），子任务只作为评论清单存在。与真实 Gitee 的创建行为待令牌实测（见「已知限制」）。
 
 ### 任务（`issue_type` 前缀「任务」）
 
 - **入口**：Source Board Tracker 列表选中任务 → `New session in worktree…`；或 Workflow 面板 **B 任务** 页签（「按 playbook 开工（New Worktree）」）；或 `/gitee-task <编号>`。
-- **步骤**：先产出固定的**七段分析**（架构 / API 设计 / 前后端划分 / 实现要点 / 集成 / 测试 / 部署自动化；某段确实不适用时写「不适用」+ 理由，不能省略）→ 把报告贴回任务评论（PR 描述链接该评论或摘要关键结论）→ 用 `New Worktree` 在独立分支实现 → 实现偏离分析时先更新报告 → 测试命令与结果写进 PR/评论，未验证点单独列出。
-- **门禁**：分析先于编码；禁止在默认分支直接提交/推送。
+- **步骤**：先产出固定的**七段分析**（架构 / API 设计 / 前后端划分 / 实现要点 / 集成 / 测试 / 部署自动化；某段确实不适用时写「不适用」+ 理由，不能省略）→ 把报告贴回任务评论（PR 描述链接该评论或摘要关键结论）→ 含 UI 的任务由原型交互师出交互原型（artifact 页链接贴回评论），主理人发确认卡，用户确认后才进入实现（纯后端任务在评论写明「原型：不适用」+ 理由）→ 用 `New Worktree` 在独立分支实现 → 实现偏离分析时先更新报告 → 测试命令与结果写进 PR/评论，未验证点单独列出。
+- **门禁**：分析先于编码；含 UI 的任务须经「交互原型 → 用户明确确认」门禁（确认后的原型即前端实现规格）；禁止在默认分支直接提交/推送。
 
 ### 缺陷（`issue_type` 前缀「缺陷」）
 
@@ -187,7 +187,7 @@ cd team-studio && bun run build && bun test test/ && bun run package
 
 - **打开**：安装后在扩展栏点 **Bot Studio**（图标 `team-line`）。
 - **A 团队**：读当前项目 `.ocgi/team.yaml`、`.ocgi/templates/<id>.md`、`.opencode/agents/team/<id>.md`；运行文件存在 = 「在岗」，否则「缺员」并按 `fallback_policy` 显示「本次降级：缺 {role} → {fallback}」；模板已就绪但未上线可「从模板上线」/「全部上线」，模板与运行文件不一致可「以模板为准同步」；展示 `flows`（需求 / 任务 / 缺陷）的每一步承办角色与缺员兜底、`fallback_policy`、`conventions`。项目还没有 `.ocgi/team.yaml` 时显示初始化引导（可复制试点仓库 `ethicall_aplo` 的 `.ocgi/`）。
-- **B 编辑**：选一个 bot（主理人 + 8 个角色），表单编辑标题、模式、描述、职责、技能、MCP、兜底、约束（代码编辑权限 `edit` / `deny-edit` / `edit-tests-only`、`shell-ask`、`allow-own-skill`）与系统提示词 body；表单实时预览由约束推导的 `permissions`；「保存」依次写回 `.ocgi/templates/<id>.md` → `.opencode/agents/team/<id>.md` → `.ocgi/team.yaml`（OpenCode 热加载，无需重启）；「重置」丢弃未保存修改。
+- **B 编辑**：选一个 bot（主理人 + 9 个角色），表单编辑标题、模式、描述、职责、技能、MCP、兜底、约束（代码编辑权限 `edit` / `deny-edit` / `edit-tests-only`、`shell-ask`、`allow-own-skill`）与系统提示词 body；表单实时预览由约束推导的 `permissions`；「保存」依次写回 `.ocgi/templates/<id>.md` → `.opencode/agents/team/<id>.md` → `.ocgi/team.yaml`（OpenCode 热加载，无需重启）；「重置」丢弃未保存修改。
 - **C 资源**：读 `~/.config/opencode/opencode.json(c)`（`model` 与 `mcp.servers`）、`~/.config/opencode/skills`、项目 `.opencode/skills`、`~/.config/opencode/agents`、项目 `.opencode/agents` 与在岗的 `team/*`；技能/MCP 标注来源与绑定了它的团队角色；读取失败只给提示、不阻断团队/编辑页签。
 - **权限模型**：`contributes.capabilities = ["files"]` + `contributes.filesystem = ["~/.config/opencode", "~/.config/opencode/**"]`；无 `service`、无 `prompt` / `sessions`。项目相对路径只能落在当前打开的项目里，`..` 与越界 symlink 会被宿主拒绝。
 - **约定 ↔ 权限**：`deny-edit` → `edit * deny`；`edit-tests-only` → `edit * deny` + `edit test/** allow` + `edit docs/testing/** allow` + 每个技能 `skill <name> allow`；`shell-ask` → `shell * ask`；`allow-own-skill` → 每个技能 `skill <name> allow`；`mode: primary` → `subagent * allow`（规则从上到下、末条匹配生效）。

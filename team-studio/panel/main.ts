@@ -7,6 +7,7 @@ import {
   KNOWN_CONSTRAINTS,
   agentSummary,
   catalogFromConfig,
+  defaultTeamScaffold,
   parseAgentMarkdown,
   parseJsonc,
   parseYaml,
@@ -228,6 +229,43 @@ const loadCatalog = async (): Promise<Catalog> => {
 
   return { skills, mcps, agents, model, errors };
 };
+
+const projectNameFromDirectory = (directory: string | null): string => {
+  if (!directory) return '新项目';
+  const parts = directory.split(/[\\/]/).filter((part) => part.length > 0);
+  return parts.length > 0 ? parts[parts.length - 1] : '新项目';
+};
+
+async function initDefaultTeam(): Promise<void> {
+  if (!state.hasHost) {
+    state.feedback = { tone: 'warn', title: '未连接 OpenChamber 宿主', text: '在 OpenChamber 中打开项目后再初始化默认团队。' };
+    render();
+    return;
+  }
+  const scaffold = defaultTeamScaffold(projectNameFromDirectory(state.directory));
+  state.loading = true;
+  render();
+  try {
+    for (const file of scaffold.files) {
+      await host.writeFile(file.rel, file.content);
+    }
+    state.loading = false;
+    await reloadAll();
+    state.feedback = {
+      tone: 'success',
+      title: '已初始化默认团队',
+      text:
+        '已写入 ' +
+        scaffold.files.length +
+        ' 个文件：.ocgi/team.yaml、.ocgi/templates/*.md（10 个通用模板）、.opencode/agents/team/*.md（10 个运行文件）。主理人 team/orchestrator 已在岗，OpenCode 热加载立即生效。',
+    };
+    render();
+  } catch (err) {
+    state.loading = false;
+    state.feedback = { tone: 'error', title: '初始化默认团队失败', text: errorText(err) };
+    render();
+  }
+}
 
 async function reloadAll(): Promise<void> {
   if (!state.hasHost) return;
@@ -616,12 +654,16 @@ function renderTeamTab(): string {
     return `<div class="empty">
       <strong>当前项目还没有 .ocgi/team.yaml</strong>
       <div class="hint">Bot Studio 读取项目根的 <code>.ocgi/</code> 约定层：<code>team.yaml</code>（名册与流程映射）、<code>templates/</code>（角色模板）、<code>deploy.yaml</code>；运行层 agent 文件在 <code>.opencode/agents/team/</code>。</div>
+      <div class="hint">新项目可直接点「初始化默认团队」：一次生成主理人 + 9 个角色的 <code>.ocgi/team.yaml</code>、10 个通用模板 <code>.ocgi/templates/*.md</code> 与 10 个运行文件 <code>.opencode/agents/team/*.md</code>（共 21 个文件），立即可用；之后在「编辑」页签按项目改技能、约束与提示词。</div>
+      <div class="card-actions">
+        <button class="btn primary" data-action="init-default-team" ${state.loading ? 'disabled' : ''}>初始化默认团队</button>
+        <button class="btn" data-action="reload" ${state.loading ? 'disabled' : ''}>重新读取</button>
+      </div>
       <ol class="readme-steps">
-        <li>在项目根创建 <code>.ocgi/team.yaml</code>（可复制试点仓库 ethicall_aplo 的 <code>.ocgi/</code>，分支 feat/ocgi-team）。</li>
-        <li>把 9 个角色模板放进 <code>.ocgi/templates/</code>。</li>
+        <li>也可手动创建 <code>.ocgi/team.yaml</code>（可复制试点仓库 ethicall_aplo 的 <code>.ocgi/</code>，分支 feat/ocgi-team）。</li>
+        <li>把 10 个角色模板放进 <code>.ocgi/templates/</code>。</li>
         <li>回到「团队」页签点「从模板上线」或「全部上线」，生成运行文件 <code>.opencode/agents/team/*.md</code>。</li>
       </ol>
-      <button class="btn" data-action="reload" ${state.loading ? 'disabled' : ''}>重新读取</button>
     </div>`;
   }
 
@@ -943,6 +985,9 @@ root.addEventListener('click', (event) => {
   const draft = state.draft;
 
   switch (action) {
+    case 'init-default-team':
+      void initDefaultTeam();
+      break;
     case 'reload':
       void reloadAll().catch((err) => {
         state.loading = false;

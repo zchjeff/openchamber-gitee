@@ -27,6 +27,9 @@ describe('Bot Studio panel content', () => {
       '系统提示词',
       '有未保存修改',
       '保存',
+      '初始化默认团队',
+      'init-default-team',
+      'defaultTeamScaffold',
     ]) {
       expect(source).toContain(needle);
     }

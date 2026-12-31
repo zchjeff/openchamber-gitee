@@ -27,8 +27,8 @@
 - **承办角色**（与 `flows` 一一对应）：
   | 流程 | 承办角色 |
   | --- | --- |
-  | 需求（`/gitee-requirement`） | 规划师 `team/planner`（评估 → 拆分 → 排期） |
-  | 任务（`/gitee-task`） | 架构师 `team/architect`（七段分析 + 任务图）→ 后端 `team/backend` / 前端 `team/frontend` → 测试 `team/tester` → 评审 `team/reviewer`（双轴评审 + 起草 PR，走 gitee-scm）→ 部署 `team/deployer`（按 `.ocgi/deploy.yaml`，gate 步骤先确认） |
+  | 需求（`/gitee-requirement`） | 规划师 `team/planner`（评估 → 拆分 → 排期）→（可选，涉及 UI/交互时）原型交互师 `team/prototyper`（交互原型，artifact 页贴评论，辅助确认排期） |
+  | 任务（`/gitee-task`） | 架构师 `team/architect`（七段分析 + 任务图）→ 原型交互师 `team/prototyper`（含 UI 的任务出交互原型，用户确认后进入实现）→ 后端 `team/backend` / 前端 `team/frontend` → 测试 `team/tester` → 评审 `team/reviewer`（双轴评审 + 起草 PR，走 gitee-scm）→ 部署 `team/deployer`（按 `.ocgi/deploy.yaml`，gate 步骤先确认） |
   | 缺陷（`/gitee-bug`） | 调查员 `team/investigator`（只定位不改码）→ 后端/前端修复 → 测试 `team/tester` 回归 → 评审 `team/reviewer` 发 PR |
 - 独立命令：测试 → `/gitee-test`（tester）、评审与 PR → `/gitee-review`（reviewer）、部署 → `/gitee-deploy`（deployer）。
 - 没有 `.ocgi/team.yaml` 时按本文件原有流程单会话完成，不受影响。
@@ -36,7 +36,7 @@
 ---
 
 ## 1. 需求（`issue_type` 前缀「需求」）
-承办：`team/planner`；缺员兜底：主理人代跑（标注 `本次降级：缺 planner → orchestrator`）。
+承办：`team/planner`；涉及 UI/交互时可加 `team/prototyper` 出交互原型（artifact 页贴评论，辅助用户确认排期）；缺员兜底：主理人代跑（标注 `本次降级：缺 planner → orchestrator`），缺 prototyper 时 frontend 兼任出原型。
 
 按顺序完成三步，缺一不可；只做分析时也要给全三步。
 
@@ -76,7 +76,7 @@
 
 > 子任务创建（可选）：需最小 `issues` 写权限令牌。可在 Workflow 面板点「自动建子任务（parent_id）」（服务路由 `POST /workflow/children`）在原需求下创建子任务（`parent_id` 关联父级），也可只把以下子任务作为评论清单贴回。企业工作项没有创建接口，只能作为评论清单。
 
-不要修改需求正文，不要擅自改状态。等用户确认排期后，再从需求发起 worktree 实现（第 4 节）。
+不要修改需求正文，不要擅自改状态。等用户确认排期后，再从需求发起 worktree 实现（第 4 节）。涉及 UI/交互的需求，可由原型交互师 `team/prototyper` 先出交互原型（发布 artifact 页，链接贴回需求评论，辅助用户确认排期），由主理人在会话里发确认卡；不含 UI 的需求写「原型：不适用」+ 理由。
 
 **评论模板**
 
@@ -106,7 +106,7 @@
 
 ## 2. 任务（`issue_type` 前缀「任务」）
 
-承办：`team/architect` 出七段分析与任务图，`team/backend` / `team/frontend` 实现，`team/tester` 验证，`team/reviewer` 评审并发 PR，`team/deployer` 部署。
+承办：`team/architect` 出七段分析与任务图，`team/prototyper` 出交互原型（含 UI 的任务，用户确认后进入实现），`team/backend` / `team/frontend` 实现，`team/tester` 验证，`team/reviewer` 评审并发 PR，`team/deployer` 部署。
 
 固定七段分析，顺序不变。某段确实不适用时写「不适用」并给一句理由，不能省略。
 
@@ -119,6 +119,16 @@
 7. **部署自动化**：构建、发布、配置变更、灰度/回滚步骤。
 
 产出结构化报告后，先贴回任务评论，**再**在独立分支实现；PR 描述链接该评论或摘要关键结论。实现中发现分析要改，先更新报告并说明原因。
+
+### 交互原型门禁（含 UI 的任务）
+
+实现前先由原型交互师 `team/prototyper` 产出可点击 HTML 交互原型（单文件，发布为 artifact 页，链接贴回任务评论）。原型交付后，主理人必须暂停流水线，在会话里发起**聊天确认卡**（一张确认卡，不是口头带过），至少包含：
+
+- 原型链接（artifact 页）与覆盖的界面 / 交互清单
+- 与七段分析的对应关系与待确认点
+- 不适用时的理由（纯后端任务写「原型：不适用」+ 理由，跳过门禁）
+
+得到用户明确「确认」之后，才分派实现；确认后的原型即前端实现规格，并把「原型链接 + 确认结论」评论贴回任务留痕。**未确认不得改代码，也不得先改再补确认。** 用户提修改意见则转回 prototyper 迭代原型再确认；两轮未收敛停下列出分歧点交用户决策。子代理不与用户对话，确认动作归主理人。缺员兜底：frontend 兼任出原型（首行标注 `本次降级：缺 prototyper → frontend`）。
 
 ---
 
@@ -200,6 +210,7 @@
 - [ ] 改动在独立分支/worktree，未直接提交默认分支
 - [ ] PR 关联全部工作项，描述含 `closes <编号>`
 - [ ] 测试通过，命令与结果写进 PR/评论；未验证点已列出
+- [ ] 含 UI 的工作项已有交互原型（或写明「原型：不适用」+ 理由），原型已获用户明确确认并有评论留痕
 - [ ] 合并后各工作项状态已回写为「已完成」，并有合并链接评论
 - [ ] 有 `.ocgi/team.yaml` 时已做 roster 校验，缺员按兜底执行并标注 `本次降级：缺 <role> → <fallback>`；模型 / MCP 缺失的结论已标「未验证」；无该文件时写明未启用团队
 - [ ] 没有提交令牌、密钥、无关文件或调试残留

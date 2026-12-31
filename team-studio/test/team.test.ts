@@ -6,6 +6,8 @@ import { describe, expect, test } from 'bun:test';
 import {
   agentSummary,
   catalogFromConfig,
+  defaultTeam,
+  defaultTeamScaffold,
   liveAgentPath,
   parseAgentMarkdown,
   parseFrontmatter,
@@ -355,4 +357,75 @@ test('parseYaml returns typed values usable by the emitter', () => {
   expect(value).toEqual({ a: 1, b: ['x', 'y'] });
   const doc: AgentDoc = parseAgentMarkdown('---\n---\nbody');
   expect(doc.description).toBe('');
+});
+describe('default team scaffold', () => {
+  test('ships a generic roster of the orchestrator and nine roles with three flows', () => {
+    const team = defaultTeam('demo-repo');
+    expect(team.version).toBe(1);
+    expect(team.project.name).toBe('demo-repo');
+    expect(team.orchestrator.agent).toBe('team/orchestrator');
+    expect(team.roles.map((role) => role.id)).toEqual([
+      'planner',
+      'architect',
+      'prototyper',
+      'frontend',
+      'backend',
+      'tester',
+      'investigator',
+      'reviewer',
+      'deployer',
+    ]);
+    expect(Object.keys(team.flows)).toEqual(['requirement', 'task', 'bug']);
+    for (const flow of Object.values(team.flows)) {
+      for (const step of flow.steps) {
+        expect(team.roles.some((role) => role.id === step.role)).toBe(true);
+      }
+    }
+    expect(team.fallback_policy.marker).toContain('{role}');
+    const prototyper = team.roles.find((role) => role.id === 'prototyper')!;
+    expect(prototyper.fallback).toBe('frontend');
+    expect(prototyper.constraints).toEqual(['deny-edit']);
+    expect(prototyper.mcps).toEqual(['magpie-artifacts', 'playwright']);
+    expect(team.flows.task.steps.map((step) => step.role)).toContain('prototyper');
+    expect(team.flows.requirement.steps.map((step) => step.role)).toContain('prototyper');
+  });
+  test('writes team.yaml, ten templates and ten live agents that parse back consistently', () => {
+    const scaffold = defaultTeamScaffold('demo-repo');
+    const slots = slotsFrom(scaffold.team);
+    expect(scaffold.files.map((file) => file.rel)).toEqual([
+      '.ocgi/team.yaml',
+      ...slots.flatMap((slot) => [slot.templateRel, slot.liveRel]),
+    ]);
+    expect(scaffold.files).toHaveLength(21);
+    expect(toTeamDoc(parseYaml(scaffold.files[0].content))).toEqual(scaffold.team);
+    for (const slot of slots) {
+      const template = scaffold.files.find((file) => file.rel === slot.templateRel);
+      const live = scaffold.files.find((file) => file.rel === slot.liveRel);
+      expect(template && live).toBeTruthy();
+      expect(live!.content).toBe(template!.content);
+      const doc = parseAgentMarkdown(template!.content);
+      const chief = slot.kind === 'orchestrator';
+      const skills = chief ? ['software-factory', 'ask-matt', 'implement-spec', 'retro', 'triage'] : slot.skills;
+      const mcps = chief ? ['codegraph'] : slot.mcps;
+      expect(doc.mode).toBe(slot.mode);
+      expect(doc.meta).toEqual({
+        role: slot.id,
+        title: slot.title,
+        skills,
+        mcps,
+        fallback: slot.fallback,
+        template: slot.templateRel,
+      });
+      expect(doc.permissions).toEqual(permissionsFor(slot.mode, slot.constraints, skills));
+      expect(doc.body.length).toBeGreaterThan(80);
+    }
+    const chiefDoc = parseAgentMarkdown(scaffold.files[1].content);
+    expect(chiefDoc.mode).toBe('primary');
+    expect(chiefDoc.permissions).toEqual([{ action: 'subagent', resource: '*', effect: 'allow' }]);
+    expect(chiefDoc.body).toContain('原型门禁');
+    expect(chiefDoc.body).toContain('确认卡');
+    const tester = scaffold.team.roles.find((role) => role.id === 'tester')!;
+    expect(tester.constraints).toEqual(['edit-tests-only']);
+    expect(scaffold.team.roles.find((role) => role.id === 'deployer')!.constraints).toEqual(['deny-edit', 'shell-ask']);
+  });
 });
